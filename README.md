@@ -11,8 +11,6 @@
 
 </div>
 
-#### Update: We are working on a new simplified bench. Check it out at https://github.com/frappe/bench-cli
-
 ## Bench
 
 Bench is a command-line utility that helps you to install, update, and manage multiple sites for Frappe applications on [*nix systems](https://en.wikipedia.org/wiki/Unix-like) for development and production.
@@ -90,7 +88,7 @@ Here are the arguments for the easy-install script
 <summary><b>Build custom images</b></summary>
 
 ```txt
-usage: easy-install.py build [-h] [-n PROJECT] [-i IMAGE] [-q] [-m HTTP_PORT] [-v VERSION] [-a APPS] [-s SITES] [-e EMAIL] [--confirm-site-mismatch]
+usage: easy-install.py build [-h] [-n PROJECT] [-i IMAGE] [-q] [-m HTTP_PORT] [-v VERSION] [-a APPS] [-s SITES] [-e EMAIL]
                              [-p] [-r FRAPPE_PATH] [-b FRAPPE_BRANCH] [-j APPS_JSON] [-t TAGS] [-c CONTAINERFILE]
                              [-y PYTHON_VERSION] [-d NODE_VERSION] [-x] [-u]
 
@@ -112,8 +110,6 @@ options:
                         Site Name(s) for your production bench
   -e EMAIL, --email EMAIL
                         Add email for the SSL.
-  --confirm-site-mismatch
-                        Allow overwriting existing .env sites when --sitename differs from configured sites inside the .env
   -p, --push            Push the built image to registry
   -r FRAPPE_PATH, --frappe-path FRAPPE_PATH
                         Frappe Repository to use, default: https://github.com/frappe/frappe
@@ -137,7 +133,7 @@ options:
 <summary><b>Deploy using compose</b></summary>
 
 ```txt
-usage: easy-install.py deploy [-h] [-n PROJECT] [-i IMAGE] [-q] [-m HTTP_PORT] [-v VERSION] [-a APPS] [-s SITES] [-e EMAIL] [--confirm-site-mismatch]
+usage: easy-install.py deploy [-h] [-n PROJECT] [-i IMAGE] [-q] [-m HTTP_PORT] [-v VERSION] [-a APPS] [-s SITES] [-e EMAIL]
 
 options:
   -h, --help            show this help message and exit
@@ -157,8 +153,6 @@ options:
                         Site Name(s) for your production bench
   -e EMAIL, --email EMAIL
                         Add email for the SSL.
-  --confirm-site-mismatch
-                        Allow overwriting existing .env sites when --sitename differs from configured sites inside the .env
 ```
 </details>
 
@@ -166,7 +160,7 @@ options:
 <summary><b>Upgrade existing project</b></summary>
 
 ```txt
-usage: easy-install.py upgrade [-h] [-n PROJECT] [-i IMAGE] [-q] [-m HTTP_PORT] [-v VERSION] [--confirm-site-mismatch]
+usage: easy-install.py upgrade [-h] [-n PROJECT] [-i IMAGE] [-q] [-m HTTP_PORT] [-v VERSION]
 
 options:
   -h, --help            show this help message and exit
@@ -181,8 +175,6 @@ options:
                         Http port in case of no-ssl
   -v VERSION, --version VERSION
                         ERPNext or image version to install, defaults to latest stable
-  --confirm-site-mismatch
-                        Allow overwriting existing .env sites when --sitename differs from configured sites inside the .env
 ```
 </details>
 
@@ -251,8 +243,6 @@ Note:
 - `--project=actions_test`, name of the project, compose file with project name will be stored in user home directory.
 - `--email=test@frappe.io`, valid email for letsencrypt certificate expiry notification.
 - `--apps-json`, path to json file with list of apps to be added to bench.
-- `SITES_RULE` is used for site routing rules (Traefik v3). Legacy `SITES` values are still read for backward compatibility, but are deprecated.
-- If `--sitename` differs from existing sites in `<project>.env`, setup aborts unless `--confirm-site-mismatch` is provided.
 
 #### Troubleshooting
 

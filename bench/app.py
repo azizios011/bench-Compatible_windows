@@ -39,6 +39,7 @@ from bench.utils import (
 )
 from bench.utils.bench import (
 	build_assets,
+	get_env_cmd,
 	get_node_install_command,
 	install_python_dev_dependencies,
 )
@@ -274,9 +275,13 @@ class App(AppMeta):
 	@step(title="Uninstalling App {repo}", success="App {repo} Uninstalled")
 	def uninstall(self):
 		if use_uv():
-			self.bench.run(f"uv pip uninstall {self.name} --python {self.bench.python}")
+			self.bench.run(
+				f"uv pip uninstall --break-system-packages {self.name} --python {self.bench.python}"
+			)
 		else:
-			self.bench.run(f"{self.bench.python} -m pip uninstall -y {self.name}")
+			self.bench.run(
+				f"{self.bench.python} -m pip uninstall --break-system-packages -y {self.name}"
+			)
 
 	def _get_dependencies(self):
 		from bench.utils.app import get_required_deps, required_apps_from_hooks
@@ -703,6 +708,7 @@ def get_app(
 	bench_setup = False
 	restart_bench = not init_bench
 	frappe_path, frappe_branch = None, None
+	compat_mode = os.environ.get("BENCH_COMPAT_MODE") == "1"
 
 	if resolve_deps:
 		resolution = make_resolution_plan(app, bench)
@@ -767,6 +773,9 @@ def get_app(
 		return
 
 	dir_already_exists, cloned_path = check_existing_dir(bench_path, repo_name)
+	existing_symlink = compat_mode and os.path.islink(cloned_path)
+	if existing_symlink:
+		dir_already_exists = True
 	to_clone = not dir_already_exists
 
 	# application directory already exists
@@ -784,10 +793,8 @@ def get_app(
 	if to_clone:
 		app.get()
 
-	if (
-		to_clone
-		or overwrite
-		or click.confirm("Do you want to reinstall the existing application?")
+	if to_clone or overwrite or existing_symlink or click.confirm(
+		"Do you want to reinstall the existing application?"
 	):
 		app.install(verbose=verbose, skip_assets=skip_assets, restart_bench=restart_bench)
 
@@ -922,6 +929,7 @@ def install_app(
 	verbose = bench_cli.verbose or verbose
 	quiet_flag = "" if verbose else "--quiet"
 	cache_flag = "--no-cache-dir" if no_cache else ""
+	pip_cmd = get_env_cmd("pip", bench_path=bench_path)
 
 	app_path = os.path.realpath(os.path.join(bench_path, "apps", app))
 
@@ -940,9 +948,8 @@ def install_app(
 
 	if use_uv():
 		try:
-			# Avoid upgrade flag  on a fresh install; see #1683
 			bench.run(
-				f"uv pip install {quiet_flag} -e {app_path} {cache_flag} --python {bench.python}",
+				f"uv pip install --break-system-packages {quiet_flag} --upgrade -e {app_path} {cache_flag} --python {bench.python}",
 				env=env,
 			)
 		except Exception as e:
@@ -951,7 +958,7 @@ def install_app(
 	else:
 		try:
 			bench.run(
-				f"{bench.python} -m pip install {quiet_flag} --upgrade -e {app_path} {cache_flag}",
+				f"{pip_cmd} install --break-system-packages {quiet_flag} --upgrade -e {app_path} {cache_flag}",
 				env=env,
 			)
 		except Exception as e:
