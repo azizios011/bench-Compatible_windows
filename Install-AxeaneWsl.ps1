@@ -4,7 +4,8 @@
 
 .DESCRIPTION
   Asks for everything up front (nothing personal is hardcoded), then:
-    1. checks WSL (installs / updates it if needed)
+    1. checks WSL; if it is not enabled, enables it (asks for admin rights)
+       and tells you to restart the PC, then you run the script again
     2. wsl --install Ubuntu-26.04 --name <custom name>
     3. creates the Linux user, enables systemd
     4. clones the bench fork and runs its setup.sh inside the distro
@@ -16,9 +17,12 @@
    10. run clean, run restart
    11. run build + bench setup production (nginx + supervisor, services stay up)
 
-  Run from a normal PowerShell window. Elevation is only needed if WSL itself
-  is not installed yet.
+  Run from a normal PowerShell window. If WSL is not enabled the script
+  re-launches itself as administrator just for that step.
 #>
+
+[CmdletBinding()]
+param([switch]$Elevated)   # set internally when the script re-launches itself as admin
 
 $ErrorActionPreference = 'Stop'
 
@@ -37,7 +41,11 @@ $MinWslVer   = [version]'2.4.4'   # first WSL release with --name
 function Write-Step($m) { Write-Host "`n==> $m" -ForegroundColor Cyan }
 function Write-Ok($m)   { Write-Host "[+] $m" -ForegroundColor Green }
 function Write-Warn($m) { Write-Host "[!] $m" -ForegroundColor Yellow }
-function Stop-Script($m) { Write-Host "[x] $m" -ForegroundColor Red; exit 1 }
+function Stop-Script($m) {
+    Write-Host "[x] $m" -ForegroundColor Red
+    if ($Elevated) { Read-Host 'Press Enter to close this window' | Out-Null }
+    exit 1
+}
 
 function ConvertTo-B64([string]$s) {
     [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($s))
@@ -105,26 +113,9 @@ d() { printf '%s' "$1" | base64 -d; }
 '@
 
 # ---------------------------------------------------------------------------
-# 1. Questions (everything is asked here, nothing hardcoded)
+# 1. WSL check (before any question): enable WSL if it is not enabled
 # ---------------------------------------------------------------------------
 Write-Host '=== Axeane WSL installer ===' -ForegroundColor Cyan
-
-$Distro   = Read-Value 'WSL distro name (custom)'          '^[A-Za-z0-9_-]{1,40}$'              'Letters, digits, - and _ only.'
-$LinuxUser= Read-Value 'Linux username'                    '^[a-z_][a-z0-9_-]{0,30}$'           'Lowercase letters/digits/-/_, must start with a letter or _.'
-$LinuxPass= Read-Secret 'Linux password' -Confirm
-$BenchDir = Read-Value 'Bench folder name'                 '^[A-Za-z0-9._-]{1,60}$'             'Letters, digits, . - _ only (no slashes).'
-$DbUser   = Read-Value 'New MariaDB username (gets ALL privileges)' '^[A-Za-z0-9_]{1,32}$'      'Letters, digits and _ only.'
-$DbPass   = Read-Secret 'New MariaDB password' -Confirm
-$GhToken  = Read-Secret 'GitHub Personal Access Token (for bench init)'
-$SiteName = Read-Value 'Site name (e.g. mycompany.local)'  '^[A-Za-z0-9][A-Za-z0-9.-]{0,100}$'  'Letters, digits, dots and dashes only.'
-$AdminPass= Read-Secret 'Administrator password for the site' -Confirm
-
-# SQL-escape the DB password (MariaDB default sql_mode: backslash escapes active)
-$DbPassSql = $DbPass.Replace('\', '\\').Replace("'", "\'")
-
-# ---------------------------------------------------------------------------
-# 2. WSL check
-# ---------------------------------------------------------------------------
 Write-Step 'Checking WSL'
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -133,13 +124,44 @@ $verText = ''
 if (Get-Command wsl.exe -ErrorAction SilentlyContinue) {
     $verText = Get-WslText @('--version')
 }
+
 if ($verText -notmatch 'WSL version:\s*([\d\.]+)') {
-    Write-Warn 'WSL is not installed (or is the old inbox version).'
-    if (-not $isAdmin) { Stop-Script 'Re-run this script from an elevated PowerShell so WSL can be installed.' }
-    & wsl.exe --install --no-distribution
-    Write-Warn 'WSL installed. Reboot if Windows asks, then run this script again.'
+    Write-Warn 'WSL is not enabled / not installed yet.'
+
+    if (-not $isAdmin) {
+        # re-launch this same script elevated, it only enables WSL and asks for a restart
+        if (-not $PSCommandPath) {
+            Stop-Script 'Administrator rights are needed to enable WSL. Save the script to a file and run it, or open an elevated PowerShell and run it again.'
+        }
+        Write-Warn 'Asking for administrator rights to enable WSL...'
+        try {
+            Start-Process -FilePath powershell.exe -Verb RunAs -Wait -ArgumentList @(
+                '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $PSCommandPath), '-Elevated')
+        } catch {
+            Stop-Script 'Administrator rights were refused. WSL cannot be enabled without them.'
+        }
+        Write-Host ''
+        Write-Warn 'WSL was enabled. RESTART YOUR PC, then run this script again.'
+        exit 0
+    }
+
+    # elevated: turn on the Windows features, then install the WSL package
+    foreach ($feature in 'Microsoft-Windows-Subsystem-Linux', 'VirtualMachinePlatform') {
+        Write-Step "Enabling Windows feature $feature"
+        & dism.exe /online /enable-feature /featurename:$feature /all /norestart | Out-Host
+        if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 3010) {
+            Stop-Script "Enabling $feature failed (dism exit code $LASTEXITCODE)."
+        }
+    }
+    & wsl.exe --install --no-distribution 2>&1 | Out-Host   # may need the restart first, that is fine
+    & wsl.exe --set-default-version 2 2>&1 | Out-Null
+
+    Write-Host ''
+    Write-Warn 'WSL was enabled. RESTART YOUR PC, then run this script again.'
+    if ($Elevated) { Read-Host 'Press Enter to close this window' | Out-Null }
     exit 0
 }
+
 $wslVer = [version]$Matches[1]
 Write-Ok "WSL $wslVer found."
 if ($wslVer -lt $MinWslVer) {
@@ -152,6 +174,22 @@ $online = Get-WslText @('--list', '--online')
 if ($online -notmatch [regex]::Escape($DistroImage)) {
     Stop-Script "$DistroImage is not offered by 'wsl --list --online'. Update WSL (wsl --update) and try again."
 }
+
+# ---------------------------------------------------------------------------
+# 2. Questions (everything is asked here, nothing hardcoded)
+# ---------------------------------------------------------------------------
+$Distro   = Read-Value 'WSL distro name (custom)'          '^[A-Za-z0-9_-]{1,40}$'              'Letters, digits, - and _ only.'
+$LinuxUser= Read-Value 'Linux username'                    '^[a-z_][a-z0-9_-]{0,30}$'           'Lowercase letters/digits/-/_, must start with a letter or _.'
+$LinuxPass= Read-Secret 'Linux password' -Confirm
+$BenchDir = Read-Value 'Bench folder name'                 '^[A-Za-z0-9._-]{1,60}$'             'Letters, digits, . - _ only (no slashes).'
+$DbUser   = Read-Value 'New MariaDB username (gets ALL privileges)' '^[A-Za-z0-9_]{1,32}$'      'Letters, digits and _ only.'
+$DbPass   = Read-Secret 'New MariaDB password' -Confirm
+$GhToken  = Read-Secret 'GitHub Personal Access Token (for bench init)'
+$SiteName = Read-Value 'Site name (e.g. mycompany.local)'  '^[A-Za-z0-9][A-Za-z0-9.-]{0,100}$'  'Letters, digits, dots and dashes only.'
+$AdminPass= Read-Secret 'Administrator password for the site' -Confirm
+
+# SQL-escape the DB password (MariaDB default sql_mode: backslash escapes active)
+$DbPassSql = $DbPass.Replace('\', '\\').Replace("'", "\'")
 
 $existing = (Get-WslText @('--list', '--quiet')) -split "`r?`n" | ForEach-Object { $_.Trim() }
 if ($existing -contains $Distro) { Stop-Script "A distro named '$Distro' already exists. Pick another name." }
