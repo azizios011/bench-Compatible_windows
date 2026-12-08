@@ -147,14 +147,20 @@ if ($verText -notmatch 'WSL version:\s*([\d\.]+)') {
 
     # elevated: turn on the Windows features, then install the WSL package
     foreach ($feature in 'Microsoft-Windows-Subsystem-Linux', 'VirtualMachinePlatform') {
-        Write-Step "Enabling Windows feature $feature"
-        & dism.exe /online /enable-feature /featurename:$feature /all /norestart | Out-Host
-        if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 3010) {
-            Stop-Script "Enabling $feature failed (dism exit code $LASTEXITCODE)."
+        Write-Step "Enable-WindowsOptionalFeature $feature"
+        try {
+            Enable-WindowsOptionalFeature -Online -FeatureName $feature -NoRestart -ErrorAction Stop | Out-Null
+        } catch {
+            Stop-Script "Enabling $feature failed: $($_.Exception.Message)"
         }
     }
-    & wsl.exe --install --no-distribution 2>&1 | Out-Host   # may need the restart first, that is fine
-    & wsl.exe --set-default-version 2 2>&1 | Out-Null
+
+    Write-Step 'wsl --install'
+    & wsl.exe --install --no-distribution 2>&1 | Out-Host        # may need the restart first, that is fine
+    Write-Step 'wsl --set-default-version 2'
+    & wsl.exe --set-default-version 2 2>&1 | Out-Host
+    Write-Step 'wsl -l -v'
+    (Get-WslText @('-l', '-v')) | Write-Host
 
     Write-Host ''
     Write-Warn 'WSL was enabled. RESTART YOUR PC, then run this script again.'
