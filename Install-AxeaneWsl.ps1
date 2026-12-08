@@ -305,7 +305,7 @@ chmod o+rx "$HOME"      # nginx must be able to read the bench assets
 
 cd "$HOME/@@BENCH@@"
 bench set-config -g default_site '@@SITE@@'
-sudo env "PATH=$PATH" bench setup production "$(id -un)" --yes
+sudo env "PATH=$PATH" "HOME=$HOME" bench setup production "$(id -un)" --yes
 sudo systemctl enable --now nginx supervisor mariadb redis-server
 sudo nginx -t && sudo systemctl reload nginx
 sudo supervisorctl status || true
