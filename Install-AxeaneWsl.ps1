@@ -305,14 +305,32 @@ chmod o+rx "$HOME"      # nginx must be able to read the bench assets
 
 cd "$HOME/@@BENCH@@"
 bench set-config -g default_site '@@SITE@@'
+
+# sudo resets HOME to /root; keep the user's HOME so root can import bench
 sudo env "PATH=$PATH" "HOME=$HOME" bench setup production "$(id -un)" --yes
+
+# bench setup production does not always link the supervisor config (seen on WSL) -> make sure it is loaded
+if [ ! -f config/supervisor.conf ]; then
+  sudo env "PATH=$PATH" "HOME=$HOME" bench setup supervisor --yes --user "$(id -un)"
+fi
+if ! sudo find -L /etc/supervisor/conf.d -maxdepth 1 -name '*.conf' -samefile "$PWD/config/supervisor.conf" 2>/dev/null | grep -q .; then
+  sudo ln -sf "$PWD/config/supervisor.conf" '/etc/supervisor/conf.d/@@BENCH@@.conf'
+fi
+
 sudo systemctl enable --now nginx supervisor mariadb redis-server
+sudo supervisorctl reread
+sudo supervisorctl update
+sleep 8
+sudo supervisorctl status
 sudo nginx -t && sudo systemctl reload nginx
-sudo supervisorctl status || true
+
+# fail the step if supervisor is not actually running the bench processes
+sudo supervisorctl status | grep -q RUNNING || { echo "[x] no supervisor program is RUNNING"; exit 1; }
 '@
 $prodScript = $prodScript.Replace('@@SITE@@', $SiteName).Replace('@@BENCH@@', $BenchDir)
 $rc = Invoke-Wsl -Distro $Distro -User $LinuxUser -Script $prodScript -AllowFail
-if ($rc -ne 0) { Write-Warn 'Production setup reported an error - see the output above.' }
+$prodOk = ($rc -eq 0)
+if (-not $prodOk) { Write-Warn 'Production setup reported an error - see the output above.' }
 
 # ---------------------------------------------------------------------------
 # 9. Cleanup: remove temporary passwordless sudo
@@ -323,9 +341,17 @@ Invoke-Wsl -Distro $Distro -User root -Script 'rm -f /etc/sudoers.d/90-axeane-se
 # ---------------------------------------------------------------------------
 # Done
 # ---------------------------------------------------------------------------
+# quick check from Windows: ask nginx for the site (Host header = site name)
+$http = ''
+try { $http = (& curl.exe -s -o NUL -w '%{http_code}' -H "Host: $SiteName" --max-time 20 http://127.0.0.1/) } catch { }
+
 Write-Host ''
-Write-Ok 'All done.'
+if ($prodOk) { Write-Ok 'All done.' } else { Write-Warn 'Finished with warnings (production step failed).' }
 Write-Host "  Distro : $Distro   (wsl -d $Distro)"
 Write-Host "  Bench  : ~/$BenchDir"
 Write-Host "  Site   : $SiteName   (login: Administrator)"
-Write-Host '  Open   : http://localhost   (if it does not load, add "127.0.0.1 <site>" to the Windows hosts file and open http://<site>)'
+if ($http) { Write-Host "  HTTP   : $http  (from http://127.0.0.1 with Host: $SiteName)" }
+Write-Host ''
+Write-Host '  URL    : http://localhost' -ForegroundColor Green
+Write-Host "  URL    : http://$SiteName" -ForegroundColor Green
+Write-Host "           (needs this line in C:\Windows\System32\drivers\etc\hosts:  127.0.0.1 $SiteName)"
