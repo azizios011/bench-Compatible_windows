@@ -80,8 +80,27 @@ function Read-Secret([string]$Prompt, [switch]$Confirm) {
 
 function Get-WslText([string[]]$WslArgs) {
     # wsl.exe prints UTF-16; strip NULs so -match works
+    $ErrorActionPreference = 'Continue'   # PS 5.1 turns native stderr into terminating errors under 'Stop'
     $out = & wsl.exe @WslArgs 2>&1 | Out-String
     return ($out -replace "`0", '')
+}
+
+# Returns the installed WSL version (language independent) or $null when WSL is not usable.
+function Test-WslReady {
+    if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) { return $null }
+    $t = Get-WslText @('--version')
+    # the "not installed" stub exits non-zero, a working WSL exits 0 and prints a version number
+    if ($LASTEXITCODE -eq 0 -and $t -match '(\d+\.\d+\.\d+(?:\.\d+)?)') { return [version]$Matches[1] }
+    return $null
+}
+
+function Show-WslDiag {
+    Write-Host '--- wsl --version ---'
+    Write-Host (Get-WslText @('--version'))
+    Write-Host "(exit code $LASTEXITCODE)"
+    Write-Host '--- wsl --status ---'
+    Write-Host (Get-WslText @('--status'))
+    Write-Host "(exit code $LASTEXITCODE)"
 }
 
 # Runs a bash script inside the distro. The script is shipped base64-encoded and
@@ -120,55 +139,74 @@ Write-Step 'Checking WSL'
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator)
 
-$verText = ''
-if (Get-Command wsl.exe -ErrorAction SilentlyContinue) {
-    $verText = Get-WslText @('--version')
-}
+$wslVer = Test-WslReady
 
-if ($verText -notmatch 'WSL version:\s*([\d\.]+)') {
-    Write-Warn 'WSL is not enabled / not installed yet.'
+if (-not $wslVer) {
+    Write-Warn 'WSL is not ready (not enabled, or the WSL package is missing).'
 
     if (-not $isAdmin) {
-        # re-launch this same script elevated, it only enables WSL and asks for a restart
+        # re-launch this same script elevated; it enables/installs WSL and reports back via its exit code
         if (-not $PSCommandPath) {
             Stop-Script 'Administrator rights are needed to enable WSL. Save the script to a file and run it, or open an elevated PowerShell and run it again.'
         }
         Write-Warn 'Asking for administrator rights to enable WSL...'
         try {
-            Start-Process -FilePath powershell.exe -Verb RunAs -Wait -ArgumentList @(
+            $child = Start-Process -FilePath powershell.exe -Verb RunAs -Wait -PassThru -ArgumentList @(
                 '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $PSCommandPath), '-Elevated')
         } catch {
             Stop-Script 'Administrator rights were refused. WSL cannot be enabled without them.'
         }
         Write-Host ''
-        Write-Warn 'WSL was enabled. RESTART YOUR PC, then run this script again.'
-        exit 0
-    }
-
-    # elevated: turn on the Windows features, then install the WSL package
-    foreach ($feature in 'Microsoft-Windows-Subsystem-Linux', 'VirtualMachinePlatform') {
-        Write-Step "Enable-WindowsOptionalFeature $feature"
-        try {
-            Enable-WindowsOptionalFeature -Online -FeatureName $feature -NoRestart -ErrorAction Stop | Out-Null
-        } catch {
-            Stop-Script "Enabling $feature failed: $($_.Exception.Message)"
+        if ($child.ExitCode -eq 10) {
+            Write-Warn 'WSL was enabled. RESTART YOUR PC, then run this script again.'
+            exit 0
         }
+        $wslVer = Test-WslReady
+        if (-not $wslVer) {
+            Write-Warn 'WSL is still not usable. Output above (admin window) shows why. Diagnostics from this window:'
+            Show-WslDiag
+            Write-Warn 'If you have not restarted since enabling WSL, RESTART YOUR PC and run this script again.'
+            exit 1
+        }
+        # WSL is ready now: carry on without a restart
     }
+    else {
+        # elevated: turn on the Windows features, then install the WSL package
+        $needRestart = $false
+        foreach ($feature in 'Microsoft-Windows-Subsystem-Linux', 'VirtualMachinePlatform') {
+            Write-Step "Enable-WindowsOptionalFeature $feature"
+            try {
+                $r = Enable-WindowsOptionalFeature -Online -FeatureName $feature -NoRestart -ErrorAction Stop
+                if ($r -and $r.RestartNeeded) { $needRestart = $true }
+            } catch {
+                Stop-Script "Enabling $feature failed: $($_.Exception.Message)"
+            }
+        }
 
-    Write-Step 'wsl --install'
-    & wsl.exe --install --no-distribution 2>&1 | Out-Host        # may need the restart first, that is fine
-    Write-Step 'wsl --set-default-version 2'
-    & wsl.exe --set-default-version 2 2>&1 | Out-Host
-    Write-Step 'wsl -l -v'
-    (Get-WslText @('-l', '-v')) | Write-Host
+        Write-Step 'wsl --install'
+        & wsl.exe --install --no-distribution | Out-Host
+        if (-not (Test-WslReady)) {
+            Write-Warn 'Retrying the WSL download with --web-download...'
+            & wsl.exe --install --no-distribution --web-download | Out-Host
+        }
+        Write-Step 'wsl --set-default-version 2'
+        & wsl.exe --set-default-version 2 | Out-Host
+        Write-Step 'wsl -l -v'
+        (Get-WslText @('-l', '-v')) | Write-Host
 
-    Write-Host ''
-    Write-Warn 'WSL was enabled. RESTART YOUR PC, then run this script again.'
-    if ($Elevated) { Read-Host 'Press Enter to close this window' | Out-Null }
-    exit 0
+        $wslVer = Test-WslReady
+        if ($needRestart -or -not $wslVer) {
+            Write-Host ''
+            if (-not $wslVer) { Show-WslDiag }
+            Write-Warn 'WSL was enabled. RESTART YOUR PC, then run this script again.'
+            if ($Elevated) { Read-Host 'Press Enter to close this window' | Out-Null; exit 10 }
+            exit 0
+        }
+        Write-Ok 'WSL is ready.'
+        if ($Elevated) { Start-Sleep -Seconds 2; exit 0 }   # the first window re-checks and continues
+    }
 }
 
-$wslVer = [version]$Matches[1]
 Write-Ok "WSL $wslVer found."
 if ($wslVer -lt $MinWslVer) {
     Write-Warn "WSL $MinWslVer or newer is needed for --name. Updating..."
