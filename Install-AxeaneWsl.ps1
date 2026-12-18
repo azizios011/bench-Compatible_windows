@@ -17,6 +17,7 @@
    10. run clean, run restart
    11. run build + bench setup production (nginx + supervisor, services stay up)
    12. optional: register http://localhost as an Edge app (PWA) or a Desktop shortcut
+   Setup info (no token) is saved to %USERPROFILE%\.axeane\<distro>.json
 
   Run from a normal PowerShell window. If WSL is not enabled the script
   re-launches itself as administrator just for that step.
@@ -102,6 +103,40 @@ function Show-WslDiag {
     Write-Host '--- wsl --status ---'
     Write-Host (Get-WslText @('--status'))
     Write-Host "(exit code $LASTEXITCODE)"
+}
+
+# ---- Install info file (saved in %USERPROFILE%\.axeane, owner-only) ----
+function Get-InfoObject([string]$Status, [string[]]$Urls) {
+    $o = [ordered]@{
+        savedAt     = (Get-Date).ToString('s')
+        status      = $Status
+        distro      = $Distro
+        enterDistro = "wsl -d $Distro"
+        linuxUser   = $LinuxUser
+        benchFolder = "/home/$LinuxUser/$BenchDir"
+        siteName    = $SiteName
+        siteLogin   = 'Administrator'
+        mariaDbUser = $DbUser
+        urls        = $Urls
+    }
+    if ($SavePasswords) {
+        $o['linuxPassword']   = $LinuxPass
+        $o['mariaDbPassword'] = $DbPass
+        $o['adminPassword']   = $AdminPass
+    }
+    return $o
+}
+
+function Save-InstallInfo($Info) {
+    $dir = Join-Path $env:USERPROFILE '.axeane'
+    if (-not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+        & icacls.exe $dir /inheritance:r /grant:r ($me + ':(OI)(CI)F') | Out-Null   # only this Windows account
+    }
+    $file = Join-Path $dir ($Info.distro + '.json')
+    [IO.File]::WriteAllText($file, ($Info | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding($false)))
+    return $file
 }
 
 # ---- Microsoft Edge app (PWA) helpers ----
@@ -292,6 +327,14 @@ $DbPassSql = $DbPass.Replace('\', '\\').Replace("'", "\'")
 
 $existing = (Get-WslText @('--list', '--quiet')) -split "`r?`n" | ForEach-Object { $_.Trim() }
 if ($existing -contains $Distro) { Stop-Script "A distro named '$Distro' already exists. Pick another name." }
+
+$SavePasswords = ((Read-Host 'Also save the 3 passwords in the info file (plain text)? y/N') -match '^[Yy]')
+
+$infoFile = $null
+try {
+    $infoFile = Save-InstallInfo (Get-InfoObject 'started' @())
+    Write-Ok "Setup info file: $infoFile"
+} catch { Write-Warn ("Could not write the info file: " + $_.Exception.Message) }
 
 # ---------------------------------------------------------------------------
 # 3. Install the distro
@@ -522,11 +565,16 @@ if (-not $edge) {
 $http = ''
 try { $http = (& curl.exe -s -o NUL -w '%{http_code}' -H "Host: $SiteName" --max-time 20 http://127.0.0.1/) } catch { }
 
+try {
+    $infoFile = Save-InstallInfo (Get-InfoObject $(if ($prodOk) { 'installed' } else { 'installed-with-warnings' }) @('http://localhost', "http://$SiteName"))
+} catch { Write-Warn ("Could not update the info file: " + $_.Exception.Message) }
+
 Write-Host ''
 if ($prodOk) { Write-Ok 'All done.' } else { Write-Warn 'Finished with warnings (production step failed).' }
 Write-Host "  Distro : $Distro   (wsl -d $Distro)"
 Write-Host "  Bench  : ~/$BenchDir"
 Write-Host "  Site   : $SiteName   (login: Administrator)"
+if ($infoFile) { Write-Host "  Info   : $infoFile" }
 if ($http) { Write-Host "  HTTP   : $http  (from http://127.0.0.1 with Host: $SiteName)" }
 Write-Host ''
 Write-Host '  URL    : http://localhost' -ForegroundColor Green
