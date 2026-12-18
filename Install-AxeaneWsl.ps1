@@ -16,6 +16,7 @@
     9. run install-app <site> erpnext print_designer
    10. run clean, run restart
    11. run build + bench setup production (nginx + supervisor, services stay up)
+   12. optional: register http://localhost as an Edge app (PWA) or a Desktop shortcut
 
   Run from a normal PowerShell window. If WSL is not enabled the script
   re-launches itself as administrator just for that step.
@@ -101,6 +102,60 @@ function Show-WslDiag {
     Write-Host '--- wsl --status ---'
     Write-Host (Get-WslText @('--status'))
     Write-Host "(exit code $LASTEXITCODE)"
+}
+
+# ---- Microsoft Edge app (PWA) helpers ----
+function Get-EdgePath {
+    $cands = @(
+        "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
+        "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe")
+    foreach ($c in $cands) { if ($c -and (Test-Path $c)) { return $c } }
+    $reg = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe' -ErrorAction SilentlyContinue
+    if ($reg -and $reg.'(default)' -and (Test-Path $reg.'(default)')) { return $reg.'(default)' }
+    return $null
+}
+
+# Reads Edge's own profile list (Local State) -> objects with Dir ("Default", "Profile 1") and Name
+function Get-EdgeProfiles {
+    $ls = Join-Path $env:LOCALAPPDATA 'Microsoft\Edge\User Data\Local State'
+    $out = @()
+    try {
+        $j = Get-Content -LiteralPath $ls -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
+        foreach ($p in $j.profile.info_cache.PSObject.Properties) {
+            $out += [pscustomobject]@{ Dir = $p.Name; Name = [string]$p.Value.name }
+        }
+    } catch { }
+    if ($out.Count -eq 0) { $out += [pscustomobject]@{ Dir = 'Default'; Name = 'Default' } }
+    return $out
+}
+
+function New-EdgeAppShortcut([string]$Edge, [string]$Url, [string]$AppName, [string]$ProfileDir) {
+    $ws  = New-Object -ComObject WScript.Shell
+    $lnk = $ws.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) ($AppName + '.lnk')))
+    $lnk.TargetPath   = $Edge
+    $lnk.Arguments    = '--app=' + $Url + ' --profile-directory="' + $ProfileDir + '"'
+    $lnk.IconLocation = $Edge + ',0'
+    $lnk.Save()
+    return $lnk.FullName
+}
+
+# Force-installs the site as an Edge web app (PWA) through the WebAppInstallForceList policy (needs admin)
+function Set-EdgeAppPolicy([string]$Url, [string]$AppName) {
+    $json = '[' + (ConvertTo-Json @{ url = $Url; default_launch_container = 'window'; create_desktop_shortcut = $true; fallback_app_name = $AppName } -Compress) + ']'
+    $code = @"
+`$k = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'
+New-Item -Path `$k -Force | Out-Null
+New-ItemProperty -Path `$k -Name 'WebAppInstallForceList' -Value '$json' -PropertyType String -Force | Out-Null
+"@
+    if ($isAdmin) {
+        Invoke-Expression $code
+    } else {
+        $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))
+        $p = Start-Process -FilePath powershell.exe -Verb RunAs -Wait -PassThru -ArgumentList @('-NoProfile', '-EncodedCommand', $enc)
+        if ($p.ExitCode -ne 0) { throw "policy write failed (exit $($p.ExitCode))" }
+    }
+    $v = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -Name WebAppInstallForceList -ErrorAction SilentlyContinue).WebAppInstallForceList
+    if (-not $v) { throw 'policy value not found after writing' }
 }
 
 # Runs a bash script inside the distro. The script is shipped base64-encoded and
@@ -423,6 +478,46 @@ Invoke-Wsl -Distro $Distro -User root -Script 'rm -f /etc/sudoers.d/90-axeane-se
 # ---------------------------------------------------------------------------
 # Done
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# 10. Edge app (PWA) for http://localhost
+# ---------------------------------------------------------------------------
+Write-Step 'Edge app (PWA)'
+$AppUrl = 'http://localhost'     # must be localhost: browsers only allow PWA install on a secure context
+$edge = Get-EdgePath
+if (-not $edge) {
+    Write-Warn 'Microsoft Edge was not found - skipping the app step.'
+} else {
+    $edgeProfiles = @(Get-EdgeProfiles)
+    Write-Ok ("Edge found. Profiles: " + (($edgeProfiles | ForEach-Object { $_.Name + ' (' + $_.Dir + ')' }) -join ', '))
+    Write-Host '  1 = install as a real Edge app (PWA) for all profiles  [policy, needs admin]'
+    Write-Host '  2 = app-window shortcut on the Desktop only            [no admin]'
+    Write-Host '  3 = skip'
+    $edgeChoice = Read-Value 'Edge app choice (1/2/3)' '^[123]$' 'Type 1, 2 or 3.'
+    if ($edgeChoice -ne '3') {
+        $AppName = Read-Value 'App name on the Desktop (press a name, e.g. the site title)' '^[A-Za-z0-9 ._-]{1,50}$' 'Letters, digits, space . _ - only (max 50).'
+        try {
+            if ($edgeChoice -eq '1') {
+                Set-EdgeAppPolicy -Url $AppUrl -AppName $AppName
+                Write-Ok 'Edge policy written (WebAppInstallForceList).'
+                Write-Warn 'Close ALL Edge windows (also from the tray), then open Edge. The app installs by itself within a minute or two and a Desktop shortcut appears.'
+                Write-Host '  Check: edge://policy (Reload policies) and edge://apps'
+                Write-Host '  Undo : delete the WebAppInstallForceList value under HKLM\SOFTWARE\Policies\Microsoft\Edge'
+            } else {
+                $profileDir = $edgeProfiles[0].Dir
+                if ($edgeProfiles.Count -gt 1) {
+                    for ($i = 0; $i -lt $edgeProfiles.Count; $i++) { Write-Host ("  {0} = {1}" -f ($i + 1), $edgeProfiles[$i].Name) }
+                    $n = [int](Read-Value 'Edge profile number' ('^[1-' + $edgeProfiles.Count + ']$') 'Pick one of the numbers above.')
+                    $profileDir = $edgeProfiles[$n - 1].Dir
+                }
+                $lnkPath = New-EdgeAppShortcut -Edge $edge -Url $AppUrl -AppName $AppName -ProfileDir $profileDir
+                Write-Ok "Shortcut created: $lnkPath"
+            }
+        } catch {
+            Write-Warn ("Edge app step failed: " + $_.Exception.Message)
+        }
+    }
+}
+
 # quick check from Windows: ask nginx for the site (Host header = site name)
 $http = ''
 try { $http = (& curl.exe -s -o NUL -w '%{http_code}' -H "Host: $SiteName" --max-time 20 http://127.0.0.1/) } catch { }
