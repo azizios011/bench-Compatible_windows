@@ -53,15 +53,38 @@ function ConvertTo-B64([string]$s) {
     [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($s))
 }
 
-function Read-Value([string]$Prompt, [string]$Pattern, [string]$Hint) {
+function New-RandomString([int]$Length, [string]$Alphabet) {
+    $rng   = New-Object Security.Cryptography.RNGCryptoServiceProvider
+    $bytes = New-Object byte[] 4
+    $sb    = New-Object Text.StringBuilder
+    for ($i = 0; $i -lt $Length; $i++) {
+        $rng.GetBytes($bytes)
+        [void]$sb.Append($Alphabet[[int]([BitConverter]::ToUInt32($bytes, 0) % $Alphabet.Length)])
+    }
+    return $sb.ToString()
+}
+
+function New-RandomPassword([int]$Length = 16) {
+    $all = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#%^&*_-+='
+    do {
+        $pw = New-RandomString $Length $all
+    } until ($pw -cmatch '[a-z]' -and $pw -cmatch '[A-Z]' -and $pw -match '[0-9]' -and $pw -match '[!@#%^&*_+=-]')
+    return $pw
+}
+
+function Read-Value([string]$Prompt, [string]$Pattern, [string]$Hint, [string]$Default) {
+    $label = $Prompt
+    if ($Default) { $label += " [Enter = $Default]" }
     while ($true) {
-        $v = (Read-Host $Prompt).Trim()
+        $v = (Read-Host $label).Trim()
+        if (-not $v -and $Default) { $v = $Default }
         if ($v -and $v -match $Pattern) { return $v }
         Write-Warn $Hint
     }
 }
 
-function Read-Secret([string]$Prompt, [switch]$Confirm) {
+# With -Generate, pressing Enter makes a random password; $script:SecretGenerated tells the caller.
+function Read-Secret([string]$Prompt, [switch]$Confirm, [switch]$Generate, [int]$Length = 16) {
     function Get-Plain {
         param([string]$p)
         $ss  = Read-Host $p -AsSecureString
@@ -69,9 +92,15 @@ function Read-Secret([string]$Prompt, [switch]$Confirm) {
         try { [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr) }
         finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr) }
     }
+    $script:SecretGenerated = $false
+    $label = $Prompt
+    if ($Generate) { $label += ' [Enter = generate]' }
     while ($true) {
-        $a = Get-Plain $Prompt
-        if (-not $a) { Write-Warn 'Cannot be empty.'; continue }
+        $a = Get-Plain $label
+        if (-not $a) {
+            if ($Generate) { $script:SecretGenerated = $true; return (New-RandomPassword $Length) }
+            Write-Warn 'Cannot be empty.'; continue
+        }
         if ($Confirm) {
             $b = Get-Plain "$Prompt (again)"
             if ($a -ne $b) { Write-Warn 'Does not match, try again.'; continue }
@@ -119,11 +148,9 @@ function Get-InfoObject([string]$Status, [string[]]$Urls) {
         mariaDbUser = $DbUser
         urls        = $Urls
     }
-    if ($SavePasswords) {
-        $o['linuxPassword']   = $LinuxPass
-        $o['mariaDbPassword'] = $DbPass
-        $o['adminPassword']   = $AdminPass
-    }
+    if ($SaveLinuxPw) { $o['linuxPassword']   = $LinuxPass }
+    if ($SaveDbPw)    { $o['mariaDbPassword'] = $DbPass }
+    if ($SaveAdminPw) { $o['adminPassword']   = $AdminPass }
     return $o
 }
 
@@ -312,15 +339,25 @@ if ($online -notmatch [regex]::Escape($DistroImage)) {
 # ---------------------------------------------------------------------------
 # 2. Questions (everything is asked here, nothing hardcoded)
 # ---------------------------------------------------------------------------
-$Distro   = Read-Value 'WSL distro name (custom)'          '^[A-Za-z0-9_-]{1,40}$'              'Letters, digits, - and _ only.'
-$LinuxUser= Read-Value 'Linux username'                    '^[a-z_][a-z0-9_-]{0,30}$'           'Lowercase letters/digits/-/_, must start with a letter or _.'
-$LinuxPass= Read-Secret 'Linux password' -Confirm
-$BenchDir = Read-Value 'Bench folder name'                 '^[A-Za-z0-9._-]{1,60}$'             'Letters, digits, . - _ only (no slashes).'
-$DbUser   = Read-Value 'New MariaDB username (gets ALL privileges)' '^[A-Za-z0-9_]{1,32}$'      'Letters, digits and _ only.'
-$DbPass   = Read-Secret 'New MariaDB password' -Confirm
-$GhToken  = Read-Secret 'GitHub Personal Access Token (for bench init)'
-$SiteName = Read-Value 'Site name (e.g. mycompany.local)'  '^[A-Za-z0-9][A-Za-z0-9.-]{0,100}$'  'Letters, digits, dots and dashes only.'
-$AdminPass= Read-Secret 'Administrator password for the site' -Confirm
+Write-Host 'Press Enter on any question to accept the generated default. Only the GitHub token is required.' -ForegroundColor DarkGray
+$existingNames = (Get-WslText @('--list', '--quiet')) -split "`r?`n" | ForEach-Object { $_.Trim() }
+$alnum = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
+do { $defDistro = 'Frappe_bench-' + (New-RandomString 4 $alnum) } while ($existingNames -contains $defDistro)
+$defUser = 'erp_' + (New-RandomString 5 'abcdefghijklmnopqrstuvwxyz0123456789')
+$defDb   = 'ERP_DB_' + (New-RandomString 4 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789')
+
+$Distro    = Read-Value 'WSL distro name'                  '^[A-Za-z0-9_-]{1,40}$'              'Letters, digits, - and _ only.' -Default $defDistro
+$LinuxUser = Read-Value 'Linux username'                   '^[a-z_][a-z0-9_-]{0,30}$'           'Lowercase letters/digits/-/_, must start with a letter or _.' -Default $defUser
+$LinuxPass = Read-Secret 'Linux password' -Confirm -Generate
+$GenLinux  = $script:SecretGenerated
+$BenchDir  = Read-Value 'Bench folder name'                '^[A-Za-z0-9._-]{1,60}$'             'Letters, digits, . - _ only (no slashes).' -Default 'frappe-bench'
+$DbUser    = Read-Value 'New MariaDB username (gets ALL privileges)' '^[A-Za-z0-9_]{1,32}$'     'Letters, digits and _ only.' -Default $defDb
+$DbPass    = Read-Secret 'New MariaDB password' -Confirm -Generate -Length 18
+$GenDb     = $script:SecretGenerated
+$SiteName  = Read-Value 'Site name'                        '^[A-Za-z0-9][A-Za-z0-9.-]{0,100}$'  'Letters, digits, dots and dashes only.' -Default 'dev.local'
+$AdminPass = Read-Secret 'Administrator password for the site' -Confirm -Generate
+$GenAdmin  = $script:SecretGenerated
+$GhToken   = Read-Secret 'GitHub Personal Access Token (for bench init) - required'
 
 # SQL-escape the DB password (MariaDB default sql_mode: backslash escapes active)
 $DbPassSql = $DbPass.Replace('\', '\\').Replace("'", "\'")
@@ -328,7 +365,14 @@ $DbPassSql = $DbPass.Replace('\', '\\').Replace("'", "\'")
 $existing = (Get-WslText @('--list', '--quiet')) -split "`r?`n" | ForEach-Object { $_.Trim() }
 if ($existing -contains $Distro) { Stop-Script "A distro named '$Distro' already exists. Pick another name." }
 
-$SavePasswords = ((Read-Host 'Also save the 3 passwords in the info file (plain text)? y/N') -match '^[Yy]')
+# generated passwords are always saved in the info file (you could not know them otherwise); typed ones only if you say yes
+$SavePasswords = $false
+if (-not ($GenLinux -and $GenDb -and $GenAdmin)) {
+    $SavePasswords = ((Read-Host 'Also save the passwords you typed in the info file (plain text)? y/N') -match '^[Yy]')
+}
+$SaveLinuxPw = ($GenLinux -or $SavePasswords)
+$SaveDbPw    = ($GenDb    -or $SavePasswords)
+$SaveAdminPw = ($GenAdmin -or $SavePasswords)
 
 $infoFile = $null
 try {
@@ -348,6 +392,14 @@ if ($existing -notcontains $Distro) {
     Stop-Script "Distro '$Distro' is not registered after install. Check 'wsl --list --verbose'."
 }
 Write-Ok "Distro '$Distro' installed."
+
+Write-Step "wsl --set-default $Distro"
+& wsl.exe --set-default $Distro
+if ($LASTEXITCODE -ne 0) {
+    Write-Warn "Could not set '$Distro' as the default distro. Run: wsl --set-default $Distro"
+} else {
+    Write-Ok "'$Distro' is now the default WSL distro (running plain 'wsl' opens it)."
+}
 
 # ---------------------------------------------------------------------------
 # 4. Linux user + systemd
@@ -575,6 +627,13 @@ Write-Host "  Distro : $Distro   (wsl -d $Distro)"
 Write-Host "  Bench  : ~/$BenchDir"
 Write-Host "  Site   : $SiteName   (login: Administrator)"
 if ($infoFile) { Write-Host "  Info   : $infoFile" }
+if ($GenLinux -or $GenDb -or $GenAdmin) {
+    Write-Host ''
+    Write-Warn 'Generated values (also saved in the info file):'
+    if ($GenLinux) { Write-Host "  Linux password ($LinuxUser) : $LinuxPass" }
+    if ($GenDb)    { Write-Host "  MariaDB password ($DbUser) : $DbPass" }
+    if ($GenAdmin) { Write-Host "  Administrator password     : $AdminPass" }
+}
 if ($http) { Write-Host "  HTTP   : $http  (from http://127.0.0.1 with Host: $SiteName)" }
 Write-Host ''
 Write-Host '  URL    : http://localhost' -ForegroundColor Green
