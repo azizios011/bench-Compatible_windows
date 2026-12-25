@@ -9,7 +9,7 @@
   4. removes the Desktop shortcut / Edge app for http://localhost
      (kept if another Axeane install still exists)
   5. removes a "127.0.0.1 <site>" line from the hosts file, if you added one
-  6. deletes the setup info file
+  6. deletes the setup info file, and the .axeane folder if no other install remains
 
   WSL itself and its Windows features are left enabled: other distros may use them.
   Admin rights are asked for only when the Edge policy or the hosts file must change.
@@ -151,7 +151,12 @@ if (Test-Path -LiteralPath $infoFile) {
     Remove-Item -LiteralPath $infoFile -Force
     Write-Ok "Deleted $infoFile"
 }
-if ((Test-Path -LiteralPath $InfoDir) -and -not (Get-ChildItem -LiteralPath $InfoDir -Force)) {
-    Remove-Item -LiteralPath $InfoDir -Force
+if (Test-Path -LiteralPath $InfoDir) {
+    if ($others.Count -eq 0) {
+        Remove-Item -LiteralPath $InfoDir -Recurse -Force
+        Write-Ok "Deleted folder $InfoDir"
+    } else {
+        Write-Warn "Kept $InfoDir : it holds the setup info of another install."
+    }
 }
 Write-Ok 'Uninstall finished.'
