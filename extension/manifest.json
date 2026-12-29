@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "Kompta Axeane Token & Session Inspector",
+  "version": "2.2.0",
+  "description": "Captures Axeane/CMM JWTs to the local repo bridge, inspects context, and runs strictly read-only sessions (Chrome & Edge).",
+  "permissions": [
+    "webRequest",
+    "storage"
+  ],
+  "host_permissions": [
+    "*://*.axeane.com/*",
+    "*://axeane.com/*",
+    "*://*.axeaneapi.ch/*",
+    "*://axeaneapi.ch/*",
+    "*://*.compta-management.com/*",
+    "*://compta-management.com/*",
+    "http://127.0.0.1:8787/*",
+    "http://localhost:8787/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Kompta Token & Session Inspector"
+  }
+}

@@ -10,13 +10,15 @@
     3. creates the Linux user, enables systemd
     4. clones the bench fork and runs its setup.sh inside the distro
     5. creates a MariaDB user with ALL privileges
-    6. run init <bench> --erpnext --print-designer   (token supplied, no prompt)
+    6. run init <bench> --erpnext --print-designer --hrms --crm --drive --books
+       (token supplied, no prompt)
     7. run site <site>  (db user/password + admin password supplied)
     8. run use <site>, systemd enable/start redis + mariadb
-    9. run install-app <site> erpnext print_designer
+    9. run install-app <site> erpnext print_designer hrms crm drive frappe_books
    10. run clean, run restart
    11. run build + bench setup production (nginx + supervisor, services stay up)
-   12. optional: register http://localhost as an Edge app (PWA) or a Desktop shortcut
+   12. copy the browser extension to %USERPROFILE%\.axeane\extension
+   13. optional: register http://localhost as an Edge app (PWA) or a Desktop shortcut
    Setup info (no token) is saved to %USERPROFILE%\.axeane\<distro>.json
 
   Run from a normal PowerShell window. If WSL is not enabled the script
@@ -203,11 +205,15 @@ function New-EdgeAppShortcut([string]$Edge, [string]$Url, [string]$AppName, [str
 
 # Force-installs the site as an Edge web app (PWA) through the WebAppInstallForceList policy (needs admin)
 function Set-EdgeAppPolicy([string]$Url, [string]$AppName) {
-    $json = '[' + (ConvertTo-Json @{ url = $Url; default_launch_container = 'window'; create_desktop_shortcut = $true; fallback_app_name = $AppName } -Compress) + ']'
+    $entry = ConvertTo-Json @{ url = $Url; default_launch_container = 'window'; create_desktop_shortcut = $true; fallback_app_name = $AppName; custom_name = $AppName } -Compress
     $code = @"
 `$k = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'
-New-Item -Path `$k -Force | Out-Null
-New-ItemProperty -Path `$k -Name 'WebAppInstallForceList' -Value '$json' -PropertyType String -Force | Out-Null
+if (-not (Test-Path `$k)) { New-Item -Path `$k -Force | Out-Null }
+`$old = (Get-ItemProperty `$k -Name WebAppInstallForceList -ErrorAction SilentlyContinue).WebAppInstallForceList
+`$keep = @()
+if (`$old) { `$keep = @((`$old | ConvertFrom-Json) | Where-Object { `$_.url.TrimEnd('/') -ne '$($Url.TrimEnd('/'))' }) }
+`$list = @(`$keep) + ('$entry' | ConvertFrom-Json)
+New-ItemProperty -Path `$k -Name 'WebAppInstallForceList' -Value (ConvertTo-Json -InputObject `$list -Compress -Depth 5) -PropertyType String -Force | Out-Null
 "@
     if ($isAdmin) {
         Invoke-Expression $code
@@ -483,16 +489,16 @@ Invoke-Wsl -Distro $Distro -User $LinuxUser -Script $dbScript | Out-Null
 # ---------------------------------------------------------------------------
 # 7. run init -> run site -> run use -> systemd -> install-app -> clean -> restart
 # ---------------------------------------------------------------------------
-Write-Step "run init $BenchDir --erpnext --print-designer"
+Write-Step "run init $BenchDir (erpnext, print_designer, hrms, crm, drive, books)"
 $initScript = $UserPrelude + @'
 
 export BENCH_GH_TOKEN="$(d '@@TOKEN@@')"
 cd "$HOME"
-run init '@@BENCH@@' --erpnext --print-designer
+run init '@@BENCH@@' --erpnext --print-designer --hrms --crm --drive --books
 '@
 $initScript = $initScript.Replace('@@TOKEN@@', (ConvertTo-B64 $GhToken)).Replace('@@BENCH@@', $BenchDir)
 Invoke-Wsl -Distro $Distro -User $LinuxUser -Script $initScript | Out-Null
-Write-Ok 'Bench initialised with erpnext + print_designer only.'
+Write-Ok 'Bench initialised.'
 
 Write-Step "run site $SiteName"
 $siteScript = $UserPrelude + @'
@@ -510,11 +516,11 @@ $siteScript = $siteScript.Replace('@@DBU@@', $DbUser).Replace('@@DBP@@', (Conver
 Invoke-Wsl -Distro $Distro -User $LinuxUser -Script $siteScript | Out-Null
 Write-Ok "Site '$SiteName' created, default site set, mariadb + redis enabled."
 
-Write-Step 'Installing erpnext + print_designer, clean, restart'
+Write-Step 'Installing erpnext, print_designer, hrms, crm, drive, books, then clean and restart'
 $appsScript = $UserPrelude + @'
 
 cd "$HOME"
-run install-app '@@SITE@@' erpnext print_designer --bench-dir '@@BENCH@@'
+run install-app '@@SITE@@' erpnext print_designer hrms crm drive frappe_books --bench-dir '@@BENCH@@'
 run clean --bench-dir '@@BENCH@@'
 # restart can fail before production is configured; the production step below restarts everything
 run restart --bench-dir '@@BENCH@@' || echo "[!] run restart reported an error (expected before production setup)."
@@ -569,6 +575,21 @@ if (-not $prodOk) { Write-Warn 'Production setup reported an error - see the out
 # ---------------------------------------------------------------------------
 Write-Step 'Removing temporary passwordless sudo'
 Invoke-Wsl -Distro $Distro -User root -Script 'rm -f /etc/sudoers.d/90-axeane-setup' | Out-Null
+
+# ---------------------------------------------------------------------------
+# Browser extension -> %USERPROFILE%\.axeane\extension
+# ---------------------------------------------------------------------------
+Write-Step 'Copying the browser extension'
+$extDir = Join-Path $env:USERPROFILE '.axeane\extension'
+$extScript = $UserPrelude + @'
+
+dst="$(wslpath -u "$(d '@@DST@@')")"
+mkdir -p "$dst"
+cp -r "$HOME/@@SRC@@/extension/." "$dst/"
+'@
+$extScript = $extScript.Replace('@@DST@@', (ConvertTo-B64 $extDir)).Replace('@@SRC@@', $BenchSrcDir)
+$extOk = ((Invoke-Wsl -Distro $Distro -User $LinuxUser -Script $extScript -AllowFail) -eq 0)
+if ($extOk) { Write-Ok "Extension copied to $extDir" } else { Write-Warn 'Could not copy the extension - see the output above.' }
 
 # ---------------------------------------------------------------------------
 # Done
@@ -627,6 +648,7 @@ Write-Host "  Distro : $Distro   (wsl -d $Distro)"
 Write-Host "  Bench  : ~/$BenchDir"
 Write-Host "  Site   : $SiteName   (login: Administrator)"
 if ($infoFile) { Write-Host "  Info   : $infoFile" }
+if ($extOk) { Write-Host "  Extension : $extDir  (chrome://extensions or edge://extensions > Developer mode > Load unpacked)" }
 if ($GenLinux -or $GenDb -or $GenAdmin) {
     Write-Host ''
     Write-Warn 'Generated values (also saved in the info file):'

@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kompta Token & Session Inspector</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>Kompta Token & Session</h1>
+      <span id="tenantBadge" class="pill pill-muted">No token</span>
+    </div>
+    <div class="actions">
+      <button id="refreshBtn" title="Refresh user & companies">Refresh</button>
+      <button id="syncBtn" title="Send token to repo secrets/">Sync Bridge</button>
+    </div>
+  </header>
+
+  <main id="content">
+    <section id="readOnlyNotice" class="card muted">
+      <strong>Read-only bridge:</strong> the extension only reads <code>kompta.axeane.com</code> (token capture + GET context). No accounting writes or activity heartbeats are sent to Axeane. Imported data is stored locally in <code>secrets/</code> and imported into ERPNext by the Axeane Bridge.
+    </section>
+
+    <section id="emptyState" class="card muted">
+      No JWT captured yet. Open <strong>kompta.axeane.com</strong> in Chrome or Edge, sign in, and navigate.
+      <div class="subtext" style="margin-top:8px;">
+        Load the unpacked extension once: <code>chrome://extensions</code> (Chrome) or <code>edge://extensions</code> (Edge) → enable <strong>Developer mode</strong> → <strong>Load unpacked</strong> → choose the repo's <code>extension/</code> folder. Then run <code>run_token_bridge.bat</code> and click <strong>Sync Bridge</strong>.
+      </div>
+    </section>
+
+    <div id="sessionView" class="hidden">
+      <section class="card">
+        <div class="row-between">
+          <span class="label">Read-Only Session Runner (no Axeane writes)</span>
+          <span id="runnerBadge" class="pill pill-muted">IDLE</span>
+        </div>
+
+        <div class="form-grid">
+          <label>Mode / Screen
+            <select id="runnerMode">
+              <option value="AUTO">AUTO (Multi-dossier rotation)</option>
+              <option value="GL">GL — Grand Livre</option>
+              <option value="LETTRAGE">LETTRAGE — Lettrage</option>
+              <option value="CJ">CJ — Consultation journaux</option>
+              <option value="RAPPROCHMENT_BANCAIRE">RAPPROCHMENT_BANCAIRE</option>
+              <option value="TCDM">TCDM — Calcul DM</option>
+              <option value="ER">ER — Etat de résultat</option>
+              <option value="CDM">CDM — Configuration DM</option>
+              <option value="ACCUEIL">ACCUEIL — Tableau de bord</option>
+            </select>
+          </label>
+          <label>Hours
+            <input id="runnerHours" type="number" step="0.25" min="0.05" max="24" value="1" />
+          </label>
+          <label>Enterprises <span class="hint">(click list below or ALL)</span>
+            <input id="runnerCompanies" type="text" placeholder="AUTO-PICK (or ALL, CPR,MEDDEB)" />
+          </label>
+          <label>Jump every (min)
+            <input id="runnerJumpMin" type="number" step="5" min="0" max="240" value="20" />
+          </label>
+        </div>
+
+        <div class="row-between runner-opts">
+          <label class="chk-inline">
+            <input id="runnerJumpEx" type="checkbox" checked /> Jump fiscal years
+          </label>
+          <div class="actions">
+            <button id="previewRunnerBtn" class="btn-mini">Preview</button>
+            <button id="startRunnerBtn" class="btn-start">Start Session</button>
+            <button id="stopRunnerBtn" class="btn-stop hidden">Stop</button>
+          </div>
+        </div>
+
+        <div id="runnerStatusBox" class="runner-box hidden">
+          <div class="progress-track"><div id="runnerProgressBar" class="progress-fill"></div></div>
+          <div id="runnerSummary" class="subtext"></div>
+          <div id="runnerLogs" class="log-box"></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="row-between">
+          <span class="label">Token Expiry</span>
+          <span id="expiryBadge" class="pill">—</span>
+        </div>
+        <div id="countdown" class="countdown">—</div>
+        <div id="expiryDates" class="subtext">—</div>
+      </section>
+
+      <section class="card">
+        <div class="row-between">
+          <span class="label">Repo Bridge (<code>secrets/</code>)</span>
+          <span id="bridgeBadge" class="pill">—</span>
+        </div>
+        <div id="bridgeDetail" class="subtext">—</div>
+      </section>
+
+      <section class="card">
+        <div class="row-between">
+          <span class="label">User Identity</span>
+          <button id="copyTokenBtn" class="btn-mini">Copy JWT</button>
+        </div>
+        <div id="userInfo" class="kv-grid"></div>
+      </section>
+
+      <section class="card">
+        <div class="row-between">
+          <span class="label">Companies (<span id="companiesCount">0</span>)</span>
+          <input id="companySearch" type="text" placeholder="Filter code/name..." />
+        </div>
+        <div id="companiesList" class="list-box"></div>
+      </section>
+
+      <section class="card">
+        <div class="row-between">
+          <span class="label">Roles (<span id="rolesCount">0</span>)</span>
+          <input id="roleSearch" type="text" placeholder="Filter roles..." />
+        </div>
+        <div id="rolesList" class="roles-wrap"></div>
+      </section>
+    </div>
+  </main>
+
+  <script src="popup.js"></script>
+</body>
+</html>
