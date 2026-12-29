@@ -239,7 +239,8 @@ function Invoke-Wsl {
     $Script = ($Script -replace "`r`n", "`n")
     $b64    = ConvertTo-B64 $Script
     $cmd    = 'f=$(mktemp); printf %s ' + $b64 + ' | base64 -d > $f; bash $f; rc=$?; rm -f $f; exit $rc'
-    & wsl.exe -d $Distro -u $User --cd '~' --exec bash -c $cmd
+    # Out-Host shows Linux stdout (errors included) and keeps it out of the return value
+    & wsl.exe -d $Distro -u $User --cd '~' --exec bash -c $cmd | Out-Host
     $rc = $LASTEXITCODE
     if ($rc -ne 0 -and -not $AllowFail) { Stop-Script "Step failed inside WSL (exit $rc)." }
     return $rc
@@ -519,6 +520,15 @@ Write-Ok "Site '$SiteName' created, default site set, mariadb + redis enabled."
 
 Write-Step 'Installing erpnext, print_designer, hrms, crm, drive, books, then clean and restart'
 $appsScript = $UserPrelude + @'
+
+# app install hooks can queue jobs, so run the bench's own redis until production takes over
+cd "$HOME/@@BENCH@@"
+ports=""
+for c in redis_cache redis_queue; do
+  redis-server "config/$c.conf" --daemonize yes
+  ports="$ports $(awk '$1=="port"{print $2}' "config/$c.conf")"
+done
+trap 'for p in $ports; do redis-cli -p "$p" shutdown nosave >/dev/null 2>&1 || true; done' EXIT
 
 cd "$HOME"
 run install-app '@@SITE@@' erpnext print_designer hrms crm drive frappe_books --bench-dir '@@BENCH@@'
