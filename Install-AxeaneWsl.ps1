@@ -6,7 +6,7 @@
   Asks for everything up front (nothing personal is hardcoded), then:
     1. checks WSL; if it is not enabled, enables it (asks for admin rights)
        and tells you to restart the PC, then you run the script again
-    2. wsl --install Ubuntu-26.04 --name <custom name>
+    2. write %USERPROFILE%\.wslconfig (mirrored networking), wsl --install Ubuntu-26.04 --name <custom name>
     3. creates the Linux user, enables systemd
     4. clones the bench fork and runs its setup.sh inside the distro
     5. creates a MariaDB user with ALL privileges
@@ -19,7 +19,8 @@
    11. run build + bench setup production (nginx + supervisor, services stay up)
    12. copy the browser extension to %USERPROFILE%\.axeane\extension, plus
        axeane-info.bat and axeane-setup.bat to %USERPROFILE%\.axeane
-   13. optional: register http://localhost as an Edge app (PWA) or a Desktop shortcut
+   13. add the site to the hosts file, open port 80 (private networks), keep WSL running
+   14. optional: register http://localhost as an Edge app (PWA) or a Desktop shortcut
    Setup info (no token) is saved to %USERPROFILE%\.axeane\<distro>.json
 
   Run from a normal PowerShell window. If WSL is not enabled the script
@@ -227,6 +228,68 @@ New-ItemProperty -Path `$k -Name 'WebAppInstallForceList' -Value (ConvertTo-Json
     if (-not $v) { throw 'policy value not found after writing' }
 }
 
+# Sets our keys in %USERPROFILE%\.wslconfig and keeps everything else in the file. Returns $true if it changed.
+function Set-WslConfig([string]$Path, [int]$MemoryGB, [int]$Processors) {
+    $want = [ordered]@{
+        wsl2         = [ordered]@{ memory = "${MemoryGB}GB"; processors = "$Processors"; swap = '4GB'; networkingMode = 'mirrored' }
+        experimental = [ordered]@{ hostAddressLoopback = 'true' }
+    }
+    $old = @()
+    if (Test-Path -LiteralPath $Path) { $old = @(Get-Content -LiteralPath $Path) }
+    $lines = New-Object 'Collections.Generic.List[string]'
+    $lines.AddRange([string[]]$old)
+    foreach ($section in $want.Keys) {
+        foreach ($key in $want[$section].Keys) {
+            $line = "$key=$($want[$section][$key])"
+            $start = -1
+            for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i].Trim() -eq "[$section]") { $start = $i; break } }
+            if ($start -lt 0) { $lines.Add("[$section]"); $lines.Add($line); continue }
+            $found = -1; $last = $start
+            for ($i = $start + 1; $i -lt $lines.Count -and $lines[$i] -notmatch '^\s*\['; $i++) {
+                if ($lines[$i] -match "^\s*$key\s*=") { $found = $i }
+                if ($lines[$i].Trim()) { $last = $i }
+            }
+            if ($found -ge 0) { $lines[$found] = $line } else { $lines.Insert($last + 1, $line) }
+        }
+    }
+    if (($lines -join "`n") -ceq ($old -join "`n")) { return $false }
+    if ($old.Count) { Copy-Item -LiteralPath $Path -Destination "$Path.bak" -Force }
+    [IO.File]::WriteAllLines($Path, $lines.ToArray())   # UTF-8 without BOM
+    return $true
+}
+
+# Code for the Windows side of the install; it needs admin rights
+function Get-WindowsSetupCode([string]$Distro, [string]$SiteName, [string]$UserId, [string]$HostsPath) {
+    $code = @'
+$ErrorActionPreference = 'Stop'
+$failed = 0
+try {
+    $h = '@@HOSTS@@'
+    if (-not (@(Get-Content -LiteralPath $h) -match ('^\s*127\.0\.0\.1\s+' + [regex]::Escape('@@SITE@@') + '\s*$'))) {
+        [IO.File]::AppendAllText($h, "`r`n127.0.0.1 @@SITE@@`r`n")
+    }
+} catch { Write-Host "hosts: $_"; $failed = 1 }
+try {
+    if (-not (Get-NetFirewallRule -DisplayName 'Axeane HTTP' -ErrorAction SilentlyContinue)) {
+        New-NetFirewallRule -DisplayName 'Axeane HTTP' -Direction Inbound -Protocol TCP -LocalPort 80 -Action Allow -Profile Private | Out-Null
+    }
+    if ((Get-Command New-NetFirewallHyperVRule -ErrorAction SilentlyContinue) -and -not (Get-NetFirewallHyperVRule -Name 'Axeane-HTTP' -ErrorAction SilentlyContinue)) {
+        New-NetFirewallHyperVRule -Name 'Axeane-HTTP' -DisplayName 'Axeane HTTP (WSL)' -Direction Inbound -VMCreatorId '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -Protocol TCP -LocalPorts 80 | Out-Null
+    }
+} catch { Write-Host "firewall: $_"; $failed = 1 }
+try {
+    $a = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument '--headless wsl.exe -d @@DISTRO@@ --exec sleep infinity'
+    $t = New-ScheduledTaskTrigger -AtLogOn -User '@@USER@@'
+    $p = New-ScheduledTaskPrincipal -UserId '@@USER@@' -LogonType Interactive
+    $s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    Register-ScheduledTask -TaskName 'Axeane WSL @@DISTRO@@' -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null
+    Start-ScheduledTask -TaskName 'Axeane WSL @@DISTRO@@'
+} catch { Write-Host "keep-alive task: $_"; $failed = 1 }
+exit $failed
+'@
+    return $code.Replace('@@HOSTS@@', $HostsPath.Replace("'", "''")).Replace('@@SITE@@', $SiteName).Replace('@@DISTRO@@', $Distro).Replace('@@USER@@', $UserId.Replace("'", "''"))
+}
+
 # Runs a bash script inside the distro. The script is shipped base64-encoded and
 # written to a temp file, so stdin stays free and no quoting can break it.
 function Invoke-Wsl {
@@ -387,6 +450,26 @@ try {
     $infoFile = Save-InstallInfo (Get-InfoObject 'started' @())
     Write-Ok "Setup info file: $infoFile"
 } catch { Write-Warn ("Could not write the info file: " + $_.Exception.Message) }
+
+# ---------------------------------------------------------------------------
+# WSL settings: mirrored networking so this PC and the LAN reach the site
+# ---------------------------------------------------------------------------
+Write-Step 'Writing %USERPROFILE%\.wslconfig'
+try {
+    $pc = Get-CimInstance Win32_ComputerSystem
+    $ramGB = [math]::Floor($pc.TotalPhysicalMemory / 1GB)
+    # 12 GB and 6 processors, lowered on smaller PCs
+    $memGB = if ($ramGB -ge 14) { 12 } else { [int][math]::Max(2, [math]::Floor($ramGB * 0.75)) }
+    $cpus  = [int][math]::Min(6, $pc.NumberOfLogicalProcessors)
+    if (Set-WslConfig (Join-Path $env:USERPROFILE '.wslconfig') $memGB $cpus) {
+        Write-Warn 'Restarting WSL to apply it (running distros and Docker Desktop containers stop).'
+        & wsl.exe --shutdown
+    }
+    Write-Ok "WSL: ${memGB}GB memory, $cpus processors, mirrored networking."
+    if ([Environment]::OSVersion.Version.Build -lt 22621) {
+        Write-Warn 'Mirrored networking needs Windows 11 22H2 or newer: other PCs will not reach this one.'
+    }
+} catch { Write-Warn ('Could not write .wslconfig: ' + $_.Exception.Message) }
 
 # ---------------------------------------------------------------------------
 # 3. Install the distro
@@ -605,6 +688,27 @@ $extOk = ((Invoke-Wsl -Distro $Distro -User $LinuxUser -Script $extScript -Allow
 if ($extOk) { Write-Ok "Extension and batch files copied to $axeaneDir" } else { Write-Warn 'Could not copy the extension or batch files - see the output above.' }
 
 # ---------------------------------------------------------------------------
+# Windows side: hosts line, firewall, keep WSL running
+# ---------------------------------------------------------------------------
+Write-Step 'Hosts file, firewall rules and keep-running task (needs admin)'
+$hostsPath = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
+$winCode = Get-WindowsSetupCode $Distro $SiteName "$env:USERDOMAIN\$env:USERNAME" $hostsPath
+try {
+    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($winCode))
+    $start = @{ FilePath = 'powershell.exe'; ArgumentList = @('-NoProfile', '-EncodedCommand', $enc); Wait = $true; PassThru = $true }
+    if (-not $isAdmin) { $start.Verb = 'RunAs' }
+    $p = Start-Process @start
+    if ($p.ExitCode -ne 0) { throw "exit $($p.ExitCode)" }
+    Write-Ok "Added 127.0.0.1 $SiteName, opened port 80 on private networks, WSL starts at sign-in."
+} catch { Write-Warn ('Windows setup was not completed (run the installer as administrator): ' + $_.Exception.Message) }
+try {
+    $public = @(Get-NetConnectionProfile | Where-Object { $_.NetworkCategory -eq 'Public' })
+    foreach ($n in $public) {
+        Write-Warn "Network '$($n.Name)' is Public, so other PCs are blocked. If you trust it: Set-NetConnectionProfile -InterfaceAlias '$($n.InterfaceAlias)' -NetworkCategory Private"
+    }
+} catch { }
+
+# ---------------------------------------------------------------------------
 # Done
 # ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
@@ -673,4 +777,3 @@ if ($http) { Write-Host "  HTTP   : $http  (from http://127.0.0.1 with Host: $Si
 Write-Host ''
 Write-Host '  URL    : http://localhost' -ForegroundColor Green
 Write-Host "  URL    : http://$SiteName" -ForegroundColor Green
-Write-Host "           (needs this line in C:\Windows\System32\drivers\etc\hosts:  127.0.0.1 $SiteName)"

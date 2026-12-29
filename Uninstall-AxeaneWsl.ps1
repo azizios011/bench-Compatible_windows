@@ -8,11 +8,11 @@
   3. wsl --unregister <distro>  (bench, sites, databases and Linux user are all inside it)
   4. removes the Desktop shortcut / Edge app for http://localhost
      (kept if another Axeane install still exists)
-  5. removes a "127.0.0.1 <site>" line from the hosts file, if you added one
+  5. removes the "127.0.0.1 <site>" hosts line, the keep-running task and the firewall rules
   6. deletes the setup info file, and the .axeane folder if no other install remains
 
   WSL itself and its Windows features are left enabled: other distros may use them.
-  Admin rights are asked for only when the Edge policy or the hosts file must change.
+  Admin rights are asked for only when something above needs them.
 #>
 
 [CmdletBinding()]
@@ -136,8 +136,24 @@ if ($site -match '^[A-Za-z0-9][A-Za-z0-9.-]*$' -and $site -ne 'localhost' -and $
     }
 }
 
+# keep-running task for this distro
+$taskMatch = '-d ' + [regex]::Escape($Distro) + ' '
+$tasks = @(Get-ScheduledTask -TaskName 'Axeane WSL*' -ErrorAction SilentlyContinue |
+    Where-Object { ($_.Actions | ForEach-Object { $_.Arguments }) -match $taskMatch })
+foreach ($t in $tasks) {
+    $adminCode += "Unregister-ScheduledTask -TaskName '$($t.TaskName.Replace("'", "''"))' -Confirm:`$false`n"
+}
+# firewall rules, only when no other install needs them
+if ($others.Count -eq 0 -and (Get-NetFirewallRule -DisplayName 'Axeane HTTP' -ErrorAction SilentlyContinue)) {
+    $adminCode += @'
+Remove-NetFirewallRule -DisplayName 'Axeane HTTP'
+if (Get-Command Remove-NetFirewallHyperVRule -ErrorAction SilentlyContinue) { Remove-NetFirewallHyperVRule -Name 'Axeane-HTTP' -ErrorAction SilentlyContinue }
+
+'@
+}
+
 if ($adminCode) {
-    Write-Step 'Asking for administrator rights (Edge policy / hosts file)'
+    Write-Step 'Asking for administrator rights (Edge policy, hosts file, firewall, task)'
     try {
         $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes("`$ErrorActionPreference = 'Stop'`n" + $adminCode))
         $p = Start-Process -FilePath powershell.exe -Verb RunAs -Wait -PassThru -ArgumentList @('-NoProfile', '-EncodedCommand', $enc)
