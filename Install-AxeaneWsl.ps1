@@ -17,7 +17,8 @@
     9. run install-app <site> erpnext print_designer hrms crm drive frappe_books
    10. run clean, run restart
    11. run build + bench setup production (nginx + supervisor, services stay up)
-   12. copy the browser extension to %USERPROFILE%\.axeane\extension
+   12. copy the browser extension to %USERPROFILE%\.axeane\extension, plus
+       axeane-info.bat and axeane-setup.bat to %USERPROFILE%\.axeane
    13. optional: register http://localhost as an Edge app (PWA) or a Desktop shortcut
    Setup info (no token) is saved to %USERPROFILE%\.axeane\<distro>.json
 
@@ -579,17 +580,19 @@ Invoke-Wsl -Distro $Distro -User root -Script 'rm -f /etc/sudoers.d/90-axeane-se
 # ---------------------------------------------------------------------------
 # Browser extension -> %USERPROFILE%\.axeane\extension
 # ---------------------------------------------------------------------------
-Write-Step 'Copying the browser extension'
-$extDir = Join-Path $env:USERPROFILE '.axeane\extension'
+Write-Step 'Copying the browser extension and helper batch files'
+$axeaneDir = Join-Path $env:USERPROFILE '.axeane'
+$extDir = Join-Path $axeaneDir 'extension'
 $extScript = $UserPrelude + @'
 
 dst="$(wslpath -u "$(d '@@DST@@')")"
 mkdir -p "$dst"
 cp -r "$HOME/@@SRC@@/extension/." "$dst/"
+cp "$HOME/@@SRC@@"/windows/*.bat "$dst/../"
 '@
 $extScript = $extScript.Replace('@@DST@@', (ConvertTo-B64 $extDir)).Replace('@@SRC@@', $BenchSrcDir)
 $extOk = ((Invoke-Wsl -Distro $Distro -User $LinuxUser -Script $extScript -AllowFail) -eq 0)
-if ($extOk) { Write-Ok "Extension copied to $extDir" } else { Write-Warn 'Could not copy the extension - see the output above.' }
+if ($extOk) { Write-Ok "Extension and batch files copied to $axeaneDir" } else { Write-Warn 'Could not copy the extension or batch files - see the output above.' }
 
 # ---------------------------------------------------------------------------
 # Done
