@@ -229,9 +229,9 @@ New-ItemProperty -Path `$k -Name 'WebAppInstallForceList' -Value (ConvertTo-Json
 }
 
 # Sets our keys in %USERPROFILE%\.wslconfig and keeps everything else in the file. Returns $true if it changed.
-function Set-WslConfig([string]$Path, [int]$MemoryGB, [int]$Processors) {
+function Set-WslConfig([string]$Path, [int]$MemoryGB, [int]$Processors, [string]$Networking) {
     $want = [ordered]@{
-        wsl2         = [ordered]@{ memory = "${MemoryGB}GB"; processors = "$Processors"; swap = '4GB'; networkingMode = 'mirrored' }
+        wsl2         = [ordered]@{ memory = "${MemoryGB}GB"; processors = "$Processors"; swap = '4GB'; networkingMode = $Networking }
         experimental = [ordered]@{ hostAddressLoopback = 'true' }
     }
     $old = @()
@@ -452,23 +452,24 @@ try {
 } catch { Write-Warn ("Could not write the info file: " + $_.Exception.Message) }
 
 # ---------------------------------------------------------------------------
-# WSL settings: mirrored networking so this PC and the LAN reach the site
+# WSL settings. The install runs with NAT networking: with mirrored networking,
+# connecting to a stopped Redis times out instead of being refused, and
+# 'bench build' crashes. Mirrored mode is switched on at the end.
 # ---------------------------------------------------------------------------
 Write-Step 'Writing %USERPROFILE%\.wslconfig'
+$wslConfig = Join-Path $env:USERPROFILE '.wslconfig'
+$memGB = 8; $cpus = 4
 try {
     $pc = Get-CimInstance Win32_ComputerSystem
     $ramGB = [math]::Floor($pc.TotalPhysicalMemory / 1GB)
     # 12 GB and 6 processors, lowered on smaller PCs
     $memGB = if ($ramGB -ge 14) { 12 } else { [int][math]::Max(2, [math]::Floor($ramGB * 0.75)) }
     $cpus  = [int][math]::Min(6, $pc.NumberOfLogicalProcessors)
-    if (Set-WslConfig (Join-Path $env:USERPROFILE '.wslconfig') $memGB $cpus) {
+    if (Set-WslConfig $wslConfig $memGB $cpus 'nat') {
         Write-Warn 'Restarting WSL to apply it (running distros and Docker Desktop containers stop).'
         & wsl.exe --shutdown
     }
-    Write-Ok "WSL: ${memGB}GB memory, $cpus processors, mirrored networking."
-    if ([Environment]::OSVersion.Version.Build -lt 22621) {
-        Write-Warn 'Mirrored networking needs Windows 11 22H2 or newer: other PCs will not reach this one.'
-    }
+    Write-Ok "WSL: ${memGB}GB memory, $cpus processors."
 } catch { Write-Warn ('Could not write .wslconfig: ' + $_.Exception.Message) }
 
 # ---------------------------------------------------------------------------
@@ -686,6 +687,18 @@ cp "$HOME/@@SRC@@"/windows/*.bat "$dst/../"
 $extScript = $extScript.Replace('@@DST@@', (ConvertTo-B64 $extDir)).Replace('@@SRC@@', $BenchSrcDir)
 $extOk = ((Invoke-Wsl -Distro $Distro -User $LinuxUser -Script $extScript -AllowFail) -eq 0)
 if ($extOk) { Write-Ok "Extension and batch files copied to $axeaneDir" } else { Write-Warn 'Could not copy the extension or batch files - see the output above.' }
+
+# ---------------------------------------------------------------------------
+# Switch to mirrored networking so the LAN can reach the site
+# ---------------------------------------------------------------------------
+Write-Step 'Switching WSL to mirrored networking'
+try {
+    if (Set-WslConfig $wslConfig $memGB $cpus 'mirrored') { & wsl.exe --shutdown }
+    Write-Ok 'Mirrored networking on; the keep-running task below starts WSL again.'
+    if ([Environment]::OSVersion.Version.Build -lt 22621) {
+        Write-Warn 'Mirrored networking needs Windows 11 22H2 or newer: other PCs will not reach this one.'
+    }
+} catch { Write-Warn ('Could not write .wslconfig: ' + $_.Exception.Message) }
 
 # ---------------------------------------------------------------------------
 # Windows side: hosts line, firewall, keep WSL running
