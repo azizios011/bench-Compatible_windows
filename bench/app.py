@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -36,6 +37,12 @@ from bench.utils import (
 	run_frappe_cmd,
 	get_file_md5,
 	use_uv,
+)
+from bench.utils.branch_picker import (
+	BRANCH_ENV_VAR,
+	DEFAULT_BRANCH,
+	is_interactive,
+	pick_branch,
 )
 from bench.utils.bench import (
 	build_assets,
@@ -189,9 +196,9 @@ class App(AppMeta):
 		self.pyproject = None
 		super().__init__(name, branch, *args, **kwargs)
 		
-		# Set default branch to axeane_kompta if not explicitly provided
+		# fallback for internal lookups; get_app() asks which branch to clone
 		if not branch and not self.tag:
-			self.branch = self.tag = "axeane_kompta"
+			self.branch = self.tag = DEFAULT_BRANCH
 
 	@step(title="Fetching App {repo}", success="App {repo} Fetched")
 	def get(self):
@@ -701,6 +708,16 @@ def get_app(
 		git_url, branch=branch, bench=bench, soft_link=soft_link, cache_key=cache_key
 	)
 
+	# no branch given: list the remote's branches and let the user pick
+	if (
+		branch is None
+		and "@" not in git_url.split("://")[-1].split("/")[-1]
+		and app.is_repo
+		and not (app.on_disk or app.from_apps or soft_link or cache_key)
+	):
+		branch = pick_branch(app.url, app.repo)
+		app = App(git_url, branch=branch, bench=bench, soft_link=soft_link, cache_key=cache_key)
+
 	if urlparse(git_url).scheme == "file" and cache_key:
 		if use_cached_app := app.get_cached():
 			git_url = coerce_url_to_name_if_possible(git_url, cache_key)
@@ -998,6 +1015,24 @@ def pull_apps(apps=None, bench_path=".", reset=False):
 	apps = apps or bench.apps
 	excluded_apps = bench.excluded_apps
 
+	# ask which branch each app should be on (Enter keeps the current one)
+	selected = {}
+	if is_interactive() or os.environ.get(BRANCH_ENV_VAR):
+		for app in apps:
+			app_dir = get_repo_dir(app, bench_path=bench_path)
+			if app in excluded_apps or not os.path.exists(os.path.join(app_dir, ".git")):
+				continue
+			remote = get_remote(app, bench_path=bench_path)
+			if not remote:
+				continue
+			url = subprocess.check_output(
+				["git", "remote", "get-url", remote], cwd=app_dir, text=True
+			).strip()
+			current = get_current_branch(app, bench_path=bench_path)
+			chosen = pick_branch(url, str(app), default=current)
+			if chosen != current:
+				selected[app] = chosen
+
 	# check for local changes
 	if not reset:
 		for app in apps:
@@ -1047,6 +1082,8 @@ Here are your choices:
 					print(f"Unshallowing {app}{s}")
 					bench.run(f"git fetch {remote} --unshallow", cwd=app_dir)
 
+			if app in selected:
+				checkout_remote_branch(bench, app_dir, remote, selected[app], reset)
 			branch = get_current_branch(app, bench_path=bench_path)
 			logger.log(f"pulling {app}")
 			if reset:
@@ -1062,6 +1099,24 @@ Here are your choices:
 			else:
 				bench.run(f"git pull {rebase} {remote} {branch}", cwd=app_dir)
 			bench.run('find . -name "*.pyc" -delete', cwd=app_dir)
+
+
+def checkout_remote_branch(bench, app_dir, remote, branch, reset=False):
+	"""Moves a clone (also a shallow, single-branch one) to another remote branch."""
+	name = shlex.quote(branch)
+	if reset:
+		bench.run("git reset --hard", cwd=app_dir)
+	bench.run(f"git remote set-branches --add {remote} {name}", cwd=app_dir)
+	depth = "--depth=1 " if bench.conf.get("shallow_clone") else ""
+	bench.run(f"git fetch {depth}--no-tags {remote} {name}", cwd=app_dir)
+
+	has_local = not subprocess.call(
+		["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], cwd=app_dir
+	)
+	if has_local:
+		bench.run(f"git checkout {name}", cwd=app_dir)
+	else:
+		bench.run(f"git checkout -b {name} --track {remote}/{name}", cwd=app_dir)
 
 
 def use_rq(bench_path):

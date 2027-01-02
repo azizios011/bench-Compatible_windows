@@ -82,7 +82,7 @@ def retry_upgrade(version):
 
 @click.command(
 	"switch-to-branch",
-	help="Switch all apps to specified branch, or specify apps separated by space",
+	help="Switch apps to a branch. Use `pick` as the branch to choose from a list per app.",
 )
 @click.argument("branch")
 @click.argument("apps", nargs=-1)

@@ -13,13 +13,59 @@ ASKPASS_ENV_VAR = "GIT_ASKPASS"
 # bench subcommands that make git go over the network and therefore require
 # a fresh, verified GitHub Fine-Grained PAT. One prompt per bench command
 # invocation, regardless of how many apps that command touches internally.
-GIT_TOUCHING_COMMANDS = {"init", "get", "get-app", "update"}
+GIT_TOUCHING_COMMANDS = {
+	"init",
+	"get",
+	"get-app",
+	"update",
+	"switch-to-branch",
+	"switch-to-develop",
+}
+
+# choice -> (label, prefix every token of that kind starts with)
+TOKEN_KINDS = {
+	"1": ("Fine-grained personal access token", "github_pat_"),
+	"2": ("Classic personal access token", "ghp_"),
+}
+OTHER_PREFIXES = {
+	"gho_": "OAuth access token",
+	"ghu_": "GitHub App user token",
+	"ghs_": "GitHub App installation token",
+}
 
 _askpass_script_path = None
 
 
-def _validate_token(token: str) -> str:
-	"""Hits the GitHub API to confirm the PAT is live and returns the authenticated login."""
+def token_kind(token: str) -> str:
+	for label, prefix in TOKEN_KINDS.values():
+		if token.startswith(prefix):
+			return label
+	for prefix, label in OTHER_PREFIXES.items():
+		if token.startswith(prefix):
+			return label
+	return "Unknown token type"
+
+
+def _prompt_token() -> str:
+	"""Asks which kind of token to use, then reads it and checks that it matches."""
+	click.secho("\nWhich GitHub token do you want to use?", fg="cyan")
+	for choice, (label, prefix) in TOKEN_KINDS.items():
+		click.echo(f"  {choice}) {label}  ({prefix}...)")
+	choice = click.prompt("Choice", type=click.Choice(list(TOKEN_KINDS)), default="1")
+	label, prefix = TOKEN_KINDS[choice]
+
+	while True:
+		token = click.prompt(label, hide_input=True).strip()
+		if token.startswith(prefix):
+			return token
+		click.secho(
+			f"That is not a {label} (expected {prefix}..., got: {token_kind(token)}).",
+			fg="yellow",
+		)
+
+
+def _inspect_token(token: str) -> dict:
+	"""Checks the token against the GitHub API and returns what GitHub reports about it."""
 	import requests
 
 	try:
@@ -37,11 +83,36 @@ def _validate_token(token: str) -> str:
 
 	if resp.status_code != 200:
 		raise click.ClickException(
-			f"GitHub token rejected (HTTP {resp.status_code}). Check that the fine-grained "
-			"PAT is valid, unexpired, and scoped to the repos you're about to touch."
+			f"GitHub token rejected (HTTP {resp.status_code}). Check that it is valid, "
+			"unexpired, and scoped to the repos you're about to touch."
 		)
 
-	return resp.json().get("login", "unknown")
+	user = resp.json()
+	return {
+		"type": token_kind(token),
+		"owner": user.get("login", "unknown"),
+		"name": user.get("name"),
+		# only classic and OAuth tokens send this header
+		"scopes": resp.headers.get("X-OAuth-Scopes"),
+		"expires": resp.headers.get("github-authentication-token-expiration"),
+	}
+
+
+def _show_token_info(info: dict):
+	if info["scopes"] is not None:
+		permissions = info["scopes"] or "none (public read only)"
+	else:
+		permissions = "not reported by GitHub for this token type"
+
+	owner = f"@{info['owner']}" + (f" ({info['name']})" if info["name"] else "")
+
+	click.secho("\nGitHub token verified", fg="green")
+	click.echo(f"  Type        : {info['type']}")
+	click.echo(f"  Owner       : {owner}")
+	click.echo(f"  Permissions : {permissions}")
+	click.echo(f"  Expires     : {info['expires'] or 'no expiry reported'}")
+	click.echo("  Token name and creation date: see https://github.com/settings/tokens")
+	click.echo("  (GitHub's API does not give them out)\n")
 
 
 def _write_askpass_script() -> str:
@@ -74,8 +145,8 @@ def _cleanup_askpass_script():
 
 def ensure_github_token(command: str):
 	"""
-	Gate for git-touching bench commands. Prompts for (and live-validates) a
-	scoped GitHub Fine-Grained PAT before the command is allowed to proceed,
+	Gate for git-touching bench commands. Lets you pick the token kind, prompts
+	for it (and live-validates it) before the command is allowed to proceed,
 	then wires up an ephemeral GIT_ASKPASS helper so every git clone/pull/fetch
 	spawned during this command authenticates with it.
 	"""
@@ -86,14 +157,10 @@ def ensure_github_token(command: str):
 
 	token = os.environ.get(TOKEN_ENV_VAR)
 	if not token:
-		click.secho(
-			f"This bench requires a scoped GitHub Fine-Grained PAT to run `bench {command}`.",
-			fg="yellow",
-		)
-		token = click.prompt("GitHub Personal Access Token", hide_input=True)
+		click.secho(f"`bench {command}` needs a GitHub token.", fg="yellow")
+		token = _prompt_token()
 
-	username = _validate_token(token)
-	click.secho(f"GitHub token verified for @{username}.", fg="green")
+	_show_token_info(_inspect_token(token))
 
 	os.environ[TOKEN_ENV_VAR] = token
 	os.environ["GIT_TERMINAL_PROMPT"] = "0"

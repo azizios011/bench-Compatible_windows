@@ -8,6 +8,7 @@ import tempfile
 
 # imports - module imports
 import bench
+from bench.utils.branch_picker import pick_branch
 from bench.utils import (
 	exec_cmd,
 	get_process_manager,
@@ -16,6 +17,7 @@ from bench.utils import (
 	sudoers_file,
 	which,
 	is_valid_frappe_branch,
+	is_git_url,
 )
 from bench.utils.bench import build_assets, clone_apps_from
 from bench.utils.render import job
@@ -114,12 +116,13 @@ def init(
 
 	# remote apps
 	else:
-		default_branch = "axeane_kompta"
+		requested_frappe_branch = frappe_branch
 		frappe_path = frappe_path or "https://github.com/azizios011/frappe-Compatible_windows.git"
-		frappe_branch = frappe_branch or default_branch
-		is_valid_frappe_branch(frappe_path=frappe_path, frappe_branch=frappe_branch)
 		frappe_app_path = os.path.join(path, "apps", "frappe")
-		if not (skip_frappe_clone and os.path.lexists(frappe_app_path)):
+		clone_frappe = not (skip_frappe_clone and os.path.lexists(frappe_app_path))
+		if clone_frappe:
+			frappe_branch = frappe_branch or _pick_if_remote(frappe_path, "frappe")
+			is_valid_frappe_branch(frappe_path=frappe_path, frappe_branch=frappe_branch)
 			get_app(
 				frappe_path,
 				branch=frappe_branch,
@@ -211,6 +214,8 @@ def init(
 			spec[0] is not None for name, spec in app_specs.items() if name not in opt_in_only_apps
 		)
 
+		# ask for every branch first, then clone, so you answer once and can walk away
+		to_clone = []
 		for app_name, (app_path, app_branch, default_url, skip_clone) in app_specs.items():
 			requested = app_path is not None
 			if app_name in opt_in_only_apps and not requested:
@@ -219,23 +224,26 @@ def init(
 				continue
 
 			resolved_path = app_path or default_url
-			resolved_branch = app_branch or default_branch
 			app_dir = os.path.join(path, "apps", app_name)
 			if not (skip_clone and os.path.lexists(app_dir)):
-				get_app(
-					resolved_path,
-					branch=resolved_branch,
-					bench_path=path,
-					skip_assets=True,
-					verbose=verbose,
-					resolve_deps=False,
-				)
+				branch = app_branch or _pick_if_remote(resolved_path, app_name)
+				to_clone.append((resolved_path, branch))
+
+		for resolved_path, branch in to_clone:
+			get_app(
+				resolved_path,
+				branch=branch,
+				bench_path=path,
+				skip_assets=True,
+				verbose=verbose,
+				resolve_deps=False,
+			)
 
 	# getting app on bench init using --install-app
 	if install_app:
 		get_app(
 			install_app,
-			branch=frappe_branch,
+			branch=None if clone_from else requested_frappe_branch,
 			bench_path=path,
 			skip_assets=True,
 			verbose=verbose,
@@ -247,6 +255,13 @@ def init(
 
 	if not no_backups:
 		bench.setup.backups()
+
+
+def _pick_if_remote(path_or_url: str, app_name: str):
+	"""Branch choice for a git URL. Local folders keep whatever they have checked out."""
+	if is_git_url(path_or_url):
+		return pick_branch(path_or_url, app_name)
+	return None
 
 
 def setup_sudoers(user):

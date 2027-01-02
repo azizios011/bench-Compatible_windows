@@ -4,66 +4,57 @@ import os
 import subprocess
 import sys
 
+from bench.utils.branch_picker import pick_branch
+
 # Mapping of CLI keys to their respective repository details
 REPO_CONFIGS = {
     "bench": {
         "url": "https://github.com/azizios011/bench-Compatible_windows.git",
-        "branch": "bench-6.1.0",
+        "default_branch": "bench-6.1.0",
         "dir_name": "bench-Compatible_windows"
     },
     "frappe": {
         "url": "https://github.com/azizios011/frappe-Compatible_windows.git",
-        "branch": "axeane_kompta",
         "dir_name": "frappe-Compatible_windows"
     },
     "erpnext": {
         "url": "https://github.com/azizios011/erpnext-Compatible_windows.git",
-        "branch": "axeane_kompta",
         "dir_name": "erpnext-Compatible_windows"
     },
     "print_designer": {
         "url": "https://github.com/azizios011/Print-Designer_Compatible_windows.git",
-        "branch": "axeane_kompta",
         "dir_name": "Print-Designer_Compatible_windows"
     },
     "hrms": {
         "url": "https://github.com/azizios011/hrms_Compatible_windows.git",
-        "branch": "axeane_kompta",
         "dir_name": "hrms_Compatible_windows"
     },
     "webshop": {
         "url": "https://github.com/azizios011/webshop-Compatible_windows.git",
-        "branch": "axeane_kompta",
         "dir_name": "webshop-Compatible_windows"
     },
     "payments": {
         "url": "https://github.com/azizios011/payments-Compatible_windows.git",
-        "branch": "axeane_kompta",
         "dir_name": "payments-Compatible_windows"
     },
     "builder": {
         "url": "https://github.com/azizios011/builder-Compatible_windows.git",
-        "branch": "axeane_kompta",
         "dir_name": "builder-Compatible_windows"
     },
     "crm": {
         "url": "https://github.com/azizios011/crm-Compatible_windows.git",
-        "branch": "axeane_kompta",
         "dir_name": "crm-Compatible_windows"
     },
     "drive": {
         "url": "https://github.com/azizios011/drive-Compatible_windows.git",
-        "branch": "axeane_kompta",
         "dir_name": "drive-Compatible_windows"
     },
     "books": {
         "url": "https://github.com/azizios011/books-Compatible_windows.git",
-        "branch": "axeane_kompta",
         "dir_name": "books-Compatible_windows"
     },
     "pilot": {
         "url": "https://github.com/azizios011/pilot-Compatible_windows.git",
-        "branch": "axeane_kompta",
         "dir_name": "pilot-Compatible_windows"
     }
 }
@@ -77,13 +68,13 @@ def run_command(command, cwd=None):
         print(f"❌ Error executing command: {e}", file=sys.stderr)
         sys.exit(1)
 
-def setup_repo(repo_key):
+def setup_repo(repo_key, branch=None):
     config = REPO_CONFIGS[repo_key]
     url = config["url"]
-    branch = config["branch"]
     target_dir = config["dir_name"]
 
     print(f"\n🚀 Setting up {repo_key.upper()}...")
+    branch = branch or pick_branch(url, repo_key, default=config.get("default_branch"))
 
     # 1. Clone the repo with --depth=1 if it doesn't already exist in the current root
     if not os.path.exists(target_dir):
@@ -122,16 +113,17 @@ def main():
         help="The repository setup to trigger, or 'all' to set up all repositories."
     )
     
+    parser.add_argument("--branch", help="Branch to check out (asked for if omitted)")
     args = parser.parse_args()
     
     if args.repo == "all":
         repo_list = ", ".join(REPO_CONFIGS.keys())
         print(f"🌟 Setting up all repositories ({repo_list})...")
         for key in REPO_CONFIGS.keys():
-            setup_repo(key)
+            setup_repo(key, args.branch)
         print("🎉 Finished setting up all repositories successfully!")
     else:
-        setup_repo(args.repo)
+        setup_repo(args.repo, args.branch)
 
 if __name__ == "__main__":
     main()

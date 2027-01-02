@@ -21,7 +21,8 @@
        axeane-info.bat and axeane-setup.bat to %USERPROFILE%\.axeane
    13. add the site to the hosts file, open port 80 (private networks), keep WSL running
    14. optional: register http://localhost as an Edge app (PWA) or a Desktop shortcut
-   Setup info (no token) is saved to %USERPROFILE%\.axeane\<distro>.json
+   The branches are picked from a live list and saved with the setup info.
+  Setup info (no token) is saved to %USERPROFILE%\.axeane\<distro>.json
 
   Run from a normal PowerShell window. If WSL is not enabled the script
   re-launches itself as administrator just for that step.
@@ -37,7 +38,8 @@ $ErrorActionPreference = 'Stop'
 # ---------------------------------------------------------------------------
 $DistroImage = 'Ubuntu-26.04'
 $BenchRepo   = 'https://github.com/azizios011/bench-Compatible_windows.git'
-$BenchBranch = 'bench-6.1.0'
+$DefaultBenchBranch = 'bench-6.1.0'    # Enter on the bench branch question
+$DefaultAppBranch   = 'axeane_kompta'  # Enter on the app branch question
 $BenchSrcDir = 'bench-Compatible_windows'
 $MinWslVer   = [version]'2.4.4'   # first WSL release with --name
 
@@ -138,6 +140,78 @@ function Show-WslDiag {
     Write-Host "(exit code $LASTEXITCODE)"
 }
 
+# ---- GitHub token and branches ----
+function Invoke-GitHub([string]$Path, [string]$Token) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $headers = @{ Authorization = "Bearer $Token"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
+    Invoke-WebRequest -UseBasicParsing -Uri "https://api.github.com$Path" -Headers $headers -TimeoutSec 20
+}
+
+# Asks which kind of token to use, reads it, checks it and prints what GitHub reports about it
+function Read-GitHubToken {
+    $kinds = @{ '1' = @('Fine-grained personal access token', 'github_pat_'); '2' = @('Classic personal access token', 'ghp_') }
+    Write-Host ''
+    Write-Host 'Which GitHub token do you want to use?' -ForegroundColor Cyan
+    Write-Host '  1) Fine-grained personal access token  (github_pat_...)'
+    Write-Host '  2) Classic personal access token       (ghp_...)'
+    $label, $prefix = $kinds[(Read-Value 'Choice' '^[12]$' 'Type 1 or 2.' -Default '1')]
+
+    while ($true) {
+        $token = (Read-Secret "$label - required").Trim()
+        if (-not $token.StartsWith($prefix)) { Write-Warn "That is not a $label (it must start with $prefix)."; continue }
+        try { $r = Invoke-GitHub '/user' $token }
+        catch { Write-Warn ('GitHub did not accept the token: ' + $_.Exception.Message); continue }
+
+        $user    = $r.Content | ConvertFrom-Json
+        $owner   = '@' + $user.login
+        if ($user.name) { $owner += " ($($user.name))" }
+        $scopes  = $r.Headers['X-OAuth-Scopes']
+        $expires = $r.Headers['github-authentication-token-expiration']
+        if ($null -eq $scopes) { $scopes = 'not reported by GitHub for this token type' }
+        elseif (-not "$scopes") { $scopes = 'none (public read only)' }
+        if (-not $expires) { $expires = 'no expiry reported' }
+
+        Write-Ok 'GitHub token verified'
+        Write-Host "  Type        : $label"
+        Write-Host "  Owner       : $owner"
+        Write-Host "  Permissions : $scopes"
+        Write-Host "  Expires     : $expires"
+        Write-Host '  Token name and creation date: see https://github.com/settings/tokens'
+        return $token
+    }
+}
+
+# Lists every branch of a fork; Enter takes the default
+function Select-Branch([string]$Repo, [string]$Token, [string]$Default) {
+    $names = @()
+    try {
+        for ($page = 1; ; $page++) {
+            $json  = (Invoke-GitHub "/repos/$Repo/branches?per_page=100&page=$page" $Token).Content | ConvertFrom-Json
+            $batch = @($json | ForEach-Object { $_.name })
+            $names += $batch
+            if ($batch.Count -lt 100) { break }
+        }
+    } catch { Stop-Script "Could not list the branches of $Repo : $($_.Exception.Message)" }
+    if (-not $names.Count) { Stop-Script "No branches found on $Repo." }
+    if ($names -cnotcontains $Default) { $Default = $names[0] }
+    $names = @($Default) + @($names | Where-Object { $_ -cne $Default })
+
+    Write-Host ''
+    Write-Host "Branches of $Repo :" -ForegroundColor Cyan
+    for ($i = 0; $i -lt $names.Count; $i++) {
+        $mark = if ($i -eq 0) { '  (default)' } else { '' }
+        Write-Host ('  {0,2}) {1}{2}' -f ($i + 1), $names[$i], $mark)
+    }
+    while ($true) {
+        $v = (Read-Host "Pick a number or name [Enter = $Default]").Trim()
+        if (-not $v) { return $Default }
+        if ($names -ccontains $v) { return $v }
+        $n = 0
+        if ([int]::TryParse($v, [ref]$n) -and $n -ge 1 -and $n -le $names.Count) { return $names[$n - 1] }
+        Write-Warn 'Not in the list, try again.'
+    }
+}
+
 # ---- Install info file (saved in %USERPROFILE%\.axeane, owner-only) ----
 function Get-InfoObject([string]$Status, [string[]]$Urls) {
     $o = [ordered]@{
@@ -146,6 +220,8 @@ function Get-InfoObject([string]$Status, [string[]]$Urls) {
         distro      = $Distro
         enterDistro = "wsl -d $Distro"
         linuxUser   = $LinuxUser
+        branch      = $Branch
+        benchBranch = $BenchBranch
         benchFolder = "/home/$LinuxUser/$BenchDir"
         siteName    = $SiteName
         siteLogin   = 'Administrator'
@@ -428,7 +504,9 @@ $GenDb     = $script:SecretGenerated
 $SiteName  = Read-Value 'Site name'                        '^[A-Za-z0-9][A-Za-z0-9.-]{0,100}$'  'Letters, digits, dots and dashes only.' -Default 'dev.local'
 $AdminPass = Read-Secret 'Administrator password for the site' -Confirm -Generate
 $GenAdmin  = $script:SecretGenerated
-$GhToken   = Read-Secret 'GitHub Personal Access Token (for bench init) - required'
+$GhToken   = Read-GitHubToken
+$BenchBranch = Select-Branch 'azizios011/bench-Compatible_windows'   $GhToken $DefaultBenchBranch
+$Branch      = Select-Branch 'azizios011/erpnext-Compatible_windows' $GhToken $DefaultAppBranch
 
 # SQL-escape the DB password (MariaDB default sql_mode: backslash escapes active)
 $DbPassSql = $DbPass.Replace('\', '\\').Replace("'", "\'")
@@ -579,10 +657,11 @@ Write-Step "run init $BenchDir (erpnext, print_designer, hrms, crm, drive, books
 $initScript = $UserPrelude + @'
 
 export BENCH_GH_TOKEN="$(d '@@TOKEN@@')"
+export BENCH_BRANCH="$(d '@@APPBRANCH@@')"
 cd "$HOME"
 run init '@@BENCH@@' --erpnext --print-designer --hrms --crm --drive --books
 '@
-$initScript = $initScript.Replace('@@TOKEN@@', (ConvertTo-B64 $GhToken)).Replace('@@BENCH@@', $BenchDir)
+$initScript = $initScript.Replace('@@TOKEN@@', (ConvertTo-B64 $GhToken)).Replace('@@APPBRANCH@@', (ConvertTo-B64 $Branch)).Replace('@@BENCH@@', $BenchDir)
 Invoke-Wsl -Distro $Distro -User $LinuxUser -Script $initScript | Out-Null
 Write-Ok 'Bench initialised.'
 
@@ -776,6 +855,7 @@ Write-Host ''
 if ($prodOk) { Write-Ok 'All done.' } else { Write-Warn 'Finished with warnings (production step failed).' }
 Write-Host "  Distro : $Distro   (wsl -d $Distro)"
 Write-Host "  Bench  : ~/$BenchDir"
+Write-Host "  Branch : $Branch   (bench: $BenchBranch)"
 Write-Host "  Site   : $SiteName   (login: Administrator)"
 if ($infoFile) { Write-Host "  Info   : $infoFile" }
 if ($extOk) { Write-Host "  Extension : $extDir  (chrome://extensions or edge://extensions > Developer mode > Load unpacked)" }

@@ -12,6 +12,7 @@ from typing import List, Optional
 from bench.app import get_repo_dir
 
 # imports - module imports
+from bench.utils.branch_picker import DEFAULT_BRANCH, pick_branch
 from bench.exceptions import (
 	AppInstallationError,
 	CommandFailedError,
@@ -75,11 +76,18 @@ def switch_branch(branch, apps=None, bench_path=".", upgrade=False, check_upgrad
 			f"git fetch --all{' --unshallow' if unshallow_flag else ''} --quiet", cwd=app_dir
 		)
 
+		app_branch = branch
+		if branch == "pick":
+			url = repo.remotes.upstream.url
+			app_branch = pick_branch(url, app, default=get_current_branch(app, bench_path))
+
 		if check_upgrade:
-			version_upgrade = is_version_upgrade(app=app, bench_path=bench_path, branch=branch)
+			version_upgrade = is_version_upgrade(
+				app=app, bench_path=bench_path, branch=app_branch
+			)
 			if version_upgrade[0] and not upgrade:
 				log(
-					f"Switching to {branch} will cause upgrade from"
+					f"Switching to {app_branch} will cause upgrade from"
 					f" {version_upgrade[1]} to {version_upgrade[2]}. Pass --upgrade to"
 					" confirm",
 					level=2,
@@ -87,9 +95,9 @@ def switch_branch(branch, apps=None, bench_path=".", upgrade=False, check_upgrad
 				sys.exit(1)
 
 		print("Switching for " + app)
-		exec_cmd(f"git checkout -f {branch}", cwd=app_dir)
+		exec_cmd(f"git checkout -f {app_branch}", cwd=app_dir)
 
-		if str(repo.active_branch) == branch:
+		if str(repo.active_branch) == app_branch:
 			switched_apps.append(app)
 		else:
 			log(f"Switching branches failed for: {app}", level=2)
@@ -187,7 +195,7 @@ def get_required_deps(org, name, branch, deps="hooks.py"):
 	import requests
 
 	git_api_url = f"https://api.github.com/repos/{org}/{name}/contents/{name}/{deps}"
-	params = {"ref": branch or "axeane_kompta"}
+	params = {"ref": branch or DEFAULT_BRANCH}
 	res = requests.get(url=git_api_url, params=params).json()
 
 	if "message" in res:
