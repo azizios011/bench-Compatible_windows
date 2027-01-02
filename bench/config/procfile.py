@@ -17,6 +17,9 @@ def setup_procfile(bench_path, yes=False, skip_redis=False, skip_web=False, skip
 	procfile_path = os.path.join(bench_path, "Procfile")
 
 	is_mac = platform.system() == "Darwin"
+	# Flow ships its daemon command with the framework: only a bench whose frappe
+	# carries it gets a `flow_server` entry, else `bench start` fails on an unknown command.
+	with_flow_server = os.path.isdir(os.path.join(bench_path, "apps", "frappe", "frappe", "flow"))
 	if not yes and os.path.exists(procfile_path):
 		click.confirm(
 			"A Procfile already exists and this will overwrite it. Do you want to continue?",
@@ -37,6 +40,7 @@ def setup_procfile(bench_path, yes=False, skip_redis=False, skip_web=False, skip
 			with_coverage=with_coverage,
 			workers=config.get("workers", {}),
 			is_mac=is_mac,
+			with_flow_server=with_flow_server,
 		)
 	)
 
