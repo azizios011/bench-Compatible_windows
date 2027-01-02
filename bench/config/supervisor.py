@@ -31,6 +31,10 @@ def generate_supervisor_config(bench_path, user=None, yes=False, skip_redis=Fals
 	template = bench.config.env().get_template("supervisor.conf")
 	bench_dir = os.path.abspath(bench_path)
 
+	# Flow ships its daemon command with the framework: only a bench whose frappe
+	# carries it gets a program for it, as in the Procfile.
+	with_flow_server = os.path.isdir(os.path.join(bench_dir, "apps", "frappe", "frappe", "flow"))
+
 	web_worker_count = config.get(
 		"gunicorn_workers", get_gunicorn_workers()["gunicorn_workers"]
 	)
@@ -60,6 +64,9 @@ def generate_supervisor_config(bench_path, user=None, yes=False, skip_redis=Fals
 			"workers": config.get("workers", {}),
 			"multi_queue_consumption": can_enable_multi_queue_consumption(bench_path),
 			"supervisor_startretries": 10,
+			"with_flow_server": with_flow_server,
+			# supervisor hands children a bare environment, and the daemon keeps HOME from its parent
+			"user_home": get_user_home(user),
 		}
 	)
 
@@ -76,6 +83,16 @@ def generate_supervisor_config(bench_path, user=None, yes=False, skip_redis=Fals
 	update_config({"restart_supervisor_on_update": True}, bench_path=bench_path)
 	update_config({"restart_systemd_on_update": False}, bench_path=bench_path)
 	sync_socketio_port(bench_path)
+
+
+def get_user_home(user: str) -> str:
+	"""Home directory of the user the programs run as, who need not be the caller."""
+	try:
+		import pwd
+
+		return pwd.getpwnam(user).pw_dir
+	except (ImportError, KeyError):
+		return os.path.expanduser("~")
 
 
 def get_supervisord_conf():
